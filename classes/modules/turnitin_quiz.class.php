@@ -153,10 +153,12 @@ class turnitin_quiz {
 
         $attempt = \mod_quiz\quiz_attempt::create($attemptid);
         $quba = question_engine::load_questions_usage_by_activity($attempt->get_uniqueid());
+        $context = $attempt->get_quizobj()->get_context();
 
         // Loop through each question slot.
         foreach ($attempt->get_slots() as $slot) {
-            $answer = $attempt->get_question_attempt($slot)->get_response_summary();
+            $qa = $attempt->get_question_attempt($slot);
+            $answer = $qa->get_response_summary();
             // Check if this is the slot the mark is for by matching content.
 
             $answerslot = $answer ? $answer.$slot : $slot;
@@ -165,9 +167,19 @@ class turnitin_quiz {
             $newidentifier = sha1('quiz_attempt user'.$attempt->get_userid().' cm'.$attempt->get_cmid().
                                   ' slot'.$slot.' attempt'.$attempt->get_attempt_number());
 
-            if ($identifier == $oldidentifier || $identifier == $newidentifier) {
+            $ismatchedslot = ($identifier == $oldidentifier || $identifier == $newidentifier);
+            if (!$ismatchedslot) {
+                foreach ($qa->get_last_qt_files('attachments', $context->id) as $file) {
+                    if ($identifier == $file->get_pathnamehash()) {
+                        $ismatchedslot = true;
+                        break;
+                    }
+                }
+            }
+
+            if ($ismatchedslot) {
                 // Translate the TFS grade to a mark for the question.
-                $questionmaxmark = $attempt->get_question_attempt($slot)->get_max_mark();
+                $questionmaxmark = $qa->get_max_mark();
 
                 $mark = $this->calculate_mark($grade, $questionmaxmark, $quizgrade);
                 $quba->get_question_attempt($slot)->manual_grade(

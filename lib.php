@@ -1236,6 +1236,12 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
                             // Update assignment in case rubric is not stored in Turnitin yet.
                             $this->sync_tii_assignment($cm, $coursedata->turnitin_cid);
 
+                            // Forums skip the per-post settings refresh below, so pick up a newly created
+                            // Turnitin assignment id for PeerMark and later posts in this request.
+                            if ($cm->modname == 'forum' && empty($plagiarismsettings['turnitin_assignid'])) {
+                                $plagiarismsettings = $this->get_settings($cm->id);
+                            }
+
                             $rubricviewlink = html_writer::tag('span', '',
                                 ['class' => 'rubric_view rubric_view_pp_launch tii_tooltip',
                                     'data-courseid' => $cm->course,

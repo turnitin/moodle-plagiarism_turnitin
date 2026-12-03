@@ -98,6 +98,24 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
     private static $amdcomponentsloaded = false;
 
     /**
+     * @var array Rendered forum EULA forms keyed by user and course module, so Turnitin is only called once per request.
+     */
+    private static $forumeulaformcache = [];
+
+    /**
+     * @var array Forum Turnitin submission records keyed by course module and identifier, loaded once per request.
+     */
+    private static $forumsubmissionscache = [];
+
+    /**
+     * Reset the per-request caches used when rendering forum plagiarism links.
+     */
+    public static function reset_forum_render_caches() {
+        self::$forumeulaformcache = [];
+        self::$forumsubmissionscache = [];
+    }
+
+    /**
      * Get the fields to be used in the form to configure each activities Turnitin settings.
      *
      * @return array of settings fields.
@@ -533,6 +551,15 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
     public function render_eula_form($cm) {
         global $OUTPUT, $PAGE, $USER;
 
+        // Forums render this for every post, so avoid repeating Turnitin API calls for each one.
+        $cachekey = null;
+        if ($cm->modname == 'forum') {
+            $cachekey = $USER->id.'_'.$cm->id;
+            if (array_key_exists($cachekey, self::$forumeulaformcache)) {
+                return self::$forumeulaformcache[$cachekey];
+            }
+        }
+
         $output = '';
 
         static $tiiconnection;
@@ -610,7 +637,49 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
             $output .= html_writer::tag('div', $rubricviewlink, ['class' => 'tii_links_container tii_disclosure_links']);
         }
 
+        if (!is_null($cachekey)) {
+            self::$forumeulaformcache[$cachekey] = $output;
+        }
+
         return $output;
+    }
+
+    /**
+     * Get the most recent Turnitin submission record for a forum post.
+     *
+     * All records for the forum are loaded with a single query the first time it is requested,
+     * rather than querying once for every post displayed on the page.
+     *
+     * @param int $cmid The course module id
+     * @param array $identifiers The identifiers to match
+     * @return stdClass|false
+     */
+    private function get_latest_forum_submission($cmid, array $identifiers) {
+        global $DB;
+
+        if (!array_key_exists($cmid, self::$forumsubmissionscache)) {
+            $latest = [];
+            $records = $DB->get_records('plagiarism_turnitin_files', ['cm' => $cmid], 'lastmodified DESC, id DESC');
+            foreach ($records as $record) {
+                if (!isset($latest[$record->identifier])) {
+                    $latest[$record->identifier] = $record;
+                }
+            }
+            self::$forumsubmissionscache[$cmid] = $latest;
+        }
+
+        $plagiarismfile = false;
+        foreach ($identifiers as $identifier) {
+            if (!isset(self::$forumsubmissionscache[$cmid][$identifier])) {
+                continue;
+            }
+            $candidate = self::$forumsubmissionscache[$cmid][$identifier];
+            if (!$plagiarismfile || $candidate->lastmodified > $plagiarismfile->lastmodified) {
+                $plagiarismfile = $candidate;
+            }
+        }
+
+        return $plagiarismfile;
     }
 
     /**
@@ -842,7 +911,10 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
                To get around this, we get the group ID, get the group members and set the author as the first student in the group.
             */
             $plagiarismfile = null;
-            $moodlesubmission = $DB->get_record('assign_submission', ['id' => $itemid], 'id, groupid');
+            $moodlesubmission = false;
+            if ($cm->modname != 'forum') {
+                $moodlesubmission = $DB->get_record('assign_submission', ['id' => $itemid], 'id, groupid');
+            }
             if ((!empty($moodlesubmission->groupid)) && ($cm->modname == "assign")) {
                 $plagiarismfiles = $DB->get_records('plagiarism_turnitin_files', ['itemid' => $itemid, 'cm' => $cm->id,
                     'identifier' => $identifier],
@@ -860,8 +932,8 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
                 }
             }
 
-            // Show the EULA for a student if necessary.
-            if ($linkarray["userid"] == $USER->id) {
+            // Show the EULA for a student if necessary. Forums handle this once per page in render_eula_form().
+            if ($cm->modname != 'forum' && $linkarray["userid"] == $USER->id) {
                 $eula = "";
 
                 static $userid;
@@ -955,7 +1027,9 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
                 }
 
                 // Get turnitin file details.
-                if (is_null($plagiarismfile)) {
+                if (is_null($plagiarismfile) && $cm->modname == 'forum') {
+                    $plagiarismfile = $this->get_latest_forum_submission($linkarray["cmid"], [$identifier, $oldidentifier]);
+                } else if (is_null($plagiarismfile)) {
                     $params = [
                         'cm' => $linkarray["cmid"],
                         'identifier1' => $identifier,
@@ -978,8 +1052,18 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
                                 ];
 
                 // Get grade item and work out whether grades have been released for viewing.
+                // A forum's grade item is the same for every post, so only look it up once.
+                static $forumgradeitems = [];
+                if ($cm->modname == 'forum') {
+                    if (!array_key_exists($cm->id, $forumgradeitems)) {
+                        $forumgradeitems[$cm->id] = $DB->get_record('grade_items', $gradeitemqueryarray);
+                    }
+                    $gradeitem = $forumgradeitems[$cm->id];
+                } else {
+                    $gradeitem = $DB->get_record('grade_items', $gradeitemqueryarray);
+                }
                 $gradesreleased = true;
-                if ($gradeitem = $DB->get_record('grade_items', $gradeitemqueryarray)) {
+                if ($gradeitem) {
                     switch ($gradeitem->hidden) {
                         case 1:
                             $gradesreleased = false;
@@ -1338,7 +1422,9 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
         }
 
         // This comment is here as it is useful for product support.
-        $plagiarismsettings = $this->get_settings($cm->id);
+        if ($cm->modname != 'forum') {
+            $plagiarismsettings = $this->get_settings($cm->id);
+        }
         $turnitinassignid = (empty($plagiarismsettings['turnitin_assignid'])) ? '' : $plagiarismsettings['turnitin_assignid'];
         $output .= html_writer::tag(
             'span', '<!-- Turnitin Plagiarism plugin Version: '.get_config('plagiarism_turnitin', 'version').

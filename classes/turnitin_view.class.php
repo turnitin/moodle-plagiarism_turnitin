@@ -503,7 +503,7 @@ class turnitin_view {
                         $errorstring = get_string('errorcode'.$v->errorcode,
                                             'plagiarism_turnitin', display_size(PLAGIARISM_TURNITIN_MAX_FILE_UPLOAD_SIZE));
                     }
-                    $cells["error"] = $errorstring;
+                    $cells["error"] = s($errorstring);
 
                     $fnd = ["\n", "\r"];
                     $rep = ['\n', '\r'];

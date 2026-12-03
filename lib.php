@@ -1233,7 +1233,7 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
                         // Attach error text or resubmit link after icon depending on whether user is a student/teacher.
                         // Don't attach resubmit link if the user has not accepted the EULA.
                         if (!$istutor) {
-                            $output .= html_writer::tag('div', $erroricon.' '.$errorstring, ['class' => 'warning clear']);
+                            $output .= html_writer::tag('div', $erroricon.' '.s($errorstring), ['class' => 'warning clear']);
                         } else if ($errorcode == 3) {
                             $output .= html_writer::tag('div', $erroricon, ['class' => 'clear']);
                         } else {
@@ -1283,9 +1283,10 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
                         }
                         $statusstr = get_string('turnitinstatus', 'plagiarism_turnitin').': '.
                             get_string('deleted', 'plagiarism_turnitin').'<br />';
-                        $statusstr .= get_string('because', 'plagiarism_turnitin').'<br />"'.$errorstring.'"';
-                        $output .= html_writer::tag('div', $OUTPUT->pix_icon('turnitin-icon', $statusstr,
-                                'plagiarism_turnitin', ['class' => 'icon_size']).$statusstr, ['class' => 'turnitin_status']);
+                        $statusstr .= get_string('because', 'plagiarism_turnitin').'<br />"';
+                        $output .= html_writer::tag('div', $OUTPUT->pix_icon('turnitin-icon', $statusstr.$errorstring.'"',
+                                'plagiarism_turnitin', ['class' => 'icon_size']).$statusstr.s($errorstring).'"',
+                                ['class' => 'turnitin_status']);
 
                     } else if ($plagiarismfile->statuscode == 'queued') {
                         $statusstr = get_string('turnitinstatus', 'plagiarism_turnitin').': '.

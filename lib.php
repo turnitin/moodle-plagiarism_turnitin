@@ -576,7 +576,11 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
             $eulaaccepted = ($user->useragreementaccepted == 0) ?
                 $user->get_accepted_user_agreement() : $user->useragreementaccepted;
 
-            if (empty($eulaaccepted)) {
+            // Forums only prompt users who have never answered the EULA; other activities also
+            // prompt users who declined (-1) so they can accept later.
+            $showeula = ($cm->modname == 'forum') ? empty($eulaaccepted) : $eulaaccepted != 1;
+
+            if ($showeula) {
                 $eulalink = html_writer::tag('span',
                     get_string('turnitinppulapre', 'plagiarism_turnitin'),
                     ['class' => 'pp_turnitin_eula_link tii_tooltip', 'id' => 'rubric_manager_form']

@@ -95,7 +95,8 @@ class sync_grades extends \core\task\scheduled_task {
             if ($status) {
                 mtrace('Successfully synced grades for cmid ' . $cm->id);
             } else {
-               mtrace('No new grades found for cmid ' . $cm->id);
+                mtrace('No grades synced or grade sync failed for cmid ' . $cm->id);
+                continue;
             }
 
             // Update the last synced time

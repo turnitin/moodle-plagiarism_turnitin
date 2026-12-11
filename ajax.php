@@ -101,27 +101,33 @@ switch ($action) {
             throw new \moodle_exception('invalidsesskey', 'error');
         }
 
+        $cm = get_coursemodule_from_id('', $cmid, 0, false, MUST_EXIST);
+        require_login($cm->course, false, $cm);
+        $isgrader = $pluginturnitin->is_course_grader($cm, $USER->id);
+
         include_once($CFG->libdir."/gradelib.php");
 
         $submissionid = optional_param('submission', 0, PARAM_INT);
 
-        if ($userrole == 'Instructor') {
+        if ($isgrader) {
             $pluginturnitin->update_rubric_from_tii($cm);
             $return["status"] = $pluginturnitin->update_grades_from_tii($cm);
 
-            $moduleconfigvalue = new stdClass();
-            $moduleconfigvalue->value = time();
+            if ($return["status"]) {
+                $moduleconfigvalue = new stdClass();
+                $moduleconfigvalue->value = time();
 
-            // If we have a turnitin timestamp stored then update it, otherwise create it.
-            if ($timestampid = $DB->get_record('plagiarism_turnitin_config',
-                                        ['cm' => $cm->id, 'name' => 'grades_last_synced'], 'id')) {
-                $moduleconfigvalue->id = $timestampid->id;
-                $DB->update_record('plagiarism_turnitin_config', $moduleconfigvalue);
-            } else {
-                $moduleconfigvalue->cm = $cm->id;
-                $moduleconfigvalue->name = 'grades_last_synced';
-                $moduleconfigvalue->config_hash = $moduleconfigvalue->cm."_".$moduleconfigvalue->name;
-                $DB->insert_record('plagiarism_turnitin_config', $moduleconfigvalue);
+                // If we have a turnitin timestamp stored then update it, otherwise create it.
+                if ($timestampid = $DB->get_record('plagiarism_turnitin_config',
+                                            ['cm' => $cm->id, 'name' => 'grades_last_synced'], 'id')) {
+                    $moduleconfigvalue->id = $timestampid->id;
+                    $DB->update_record('plagiarism_turnitin_config', $moduleconfigvalue);
+                } else {
+                    $moduleconfigvalue->cm = $cm->id;
+                    $moduleconfigvalue->name = 'grades_last_synced';
+                    $moduleconfigvalue->config_hash = $moduleconfigvalue->cm."_".$moduleconfigvalue->name;
+                    $DB->insert_record('plagiarism_turnitin_config', $moduleconfigvalue);
+                }
             }
 
         } else {

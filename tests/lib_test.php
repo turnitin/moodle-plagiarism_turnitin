@@ -44,6 +44,208 @@ use PHPUnit\Framework\Attributes\CoversFunction;
 final class lib_test extends \advanced_testcase {
 
     /**
+     * Learners cannot refresh another user's submission or use another activity.
+     */
+    public function test_update_grade_from_tii_rejects_mismatched_submission(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $course = $this->getDataGenerator()->create_course();
+        $quiz = $this->getDataGenerator()->create_module('quiz', ['course' => $course->id]);
+        $otherquiz = $this->getDataGenerator()->create_module('quiz', ['course' => $course->id]);
+        $cm = get_coursemodule_from_instance('quiz', $quiz->id, 0, false, MUST_EXIST);
+        $othercm = get_coursemodule_from_instance('quiz', $otherquiz->id, 0, false, MUST_EXIST);
+        $owner = $this->getDataGenerator()->create_user();
+        $otheruser = $this->getDataGenerator()->create_user();
+        $record = (object)[
+            'cm' => $cm->id,
+            'userid' => $owner->id,
+            'identifier' => 'test',
+            'externalid' => '12345',
+            'grade' => 40,
+        ];
+        $record->id = $DB->insert_record('plagiarism_turnitin_files', $record);
+        $plugin = new \plagiarism_plugin_turnitin();
+
+        foreach ([[$owner, $othercm], [$otheruser, $cm]] as [$user, $requestedcm]) {
+            $this->setUser($user);
+            try {
+                $plugin->update_grade_from_tii($requestedcm, 12345);
+                $this->fail('A mismatched submission must be rejected before contacting Turnitin.');
+            } catch (\moodle_exception $e) {
+                $this->assertEquals('nopermissions', $e->errorcode);
+            }
+            $this->assertEquals(40, $DB->get_field('plagiarism_turnitin_files', 'grade', ['id' => $record->id]));
+        }
+    }
+
+    /**
+     * A workshop submission cannot be used to change another workshop's gradebook.
+     */
+    public function test_workshop_grade_refresh_rejects_other_activity(): void {
+        global $CFG, $DB;
+
+        require_once($CFG->libdir . '/gradelib.php');
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $course = $this->getDataGenerator()->create_course();
+        $workshop = $this->getDataGenerator()->create_module('workshop', ['course' => $course->id]);
+        $otherworkshop = $this->getDataGenerator()->create_module('workshop', ['course' => $course->id]);
+        $cm = get_coursemodule_from_instance('workshop', $workshop->id, 0, false, MUST_EXIST);
+        $othercm = get_coursemodule_from_instance('workshop', $otherworkshop->id, 0, false, MUST_EXIST);
+        $owner = $this->getDataGenerator()->create_user();
+        $this->setUser($owner);
+
+        $record = (object)[
+            'cm' => $cm->id,
+            'userid' => $owner->id,
+            'identifier' => 'workshop-answer',
+            'externalid' => '23456',
+            'grade' => 30,
+            'submissiontype' => 'text_content',
+        ];
+        $record->id = $DB->insert_record('plagiarism_turnitin_files', $record);
+        grade_update('mod/workshop', $course->id, 'mod', 'workshop', $otherworkshop->id, 0,
+            (object)['userid' => $owner->id, 'rawgrade' => 20]);
+        grade_update('mod/workshop', $course->id, 'mod', 'workshop', $workshop->id, 0,
+            (object)['userid' => $owner->id, 'rawgrade' => 30]);
+        $gradeitem = $DB->get_record('grade_items', [
+            'courseid' => $course->id,
+            'itemmodule' => 'workshop',
+            'iteminstance' => $otherworkshop->id,
+            'itemnumber' => 0,
+        ], '*', MUST_EXIST);
+        $gradebefore = $DB->get_record('grade_grades',
+            ['itemid' => $gradeitem->id, 'userid' => $owner->id], '*', MUST_EXIST);
+
+        $plugin = new \plagiarism_plugin_turnitin();
+        try {
+            $plugin->update_grade_from_tii($othercm, 23456);
+            $this->fail('A workshop submission must not be refreshed using another workshop.');
+        } catch (\moodle_exception $e) {
+            $this->assertEquals('nopermissions', $e->errorcode);
+        }
+
+        $submission = new \Integrations\PhpSdk\TiiSubmission();
+        $submission->setSubmissionId(23456);
+        $submission->setGrade(80);
+        $update = new \ReflectionMethod($plugin, 'update_submission');
+        $update->setAccessible(true);
+        try {
+            $update->invoke($plugin, $othercm, $record->id, $submission, $owner->id);
+            $this->fail('The shared update must reject a different workshop.');
+        } catch (\moodle_exception $e) {
+            $this->assertEquals('nopermissions', $e->errorcode);
+        }
+
+        $this->assertEquals(30, $DB->get_field('plagiarism_turnitin_files', 'grade', ['id' => $record->id]));
+        $this->assertEquals($gradebefore, $DB->get_record('grade_grades', ['id' => $gradebefore->id], '*', MUST_EXIST));
+
+        $this->assertTrue($update->invoke($plugin, $cm, $record->id, $submission, $owner->id));
+        $ownitem = $DB->get_record('grade_items', [
+            'courseid' => $course->id,
+            'itemmodule' => 'workshop',
+            'iteminstance' => $workshop->id,
+            'itemnumber' => 0,
+        ], '*', MUST_EXIST);
+        $this->assertEquals(80, $DB->get_field('grade_grades', 'rawgrade',
+            ['itemid' => $ownitem->id, 'userid' => $owner->id], MUST_EXIST));
+        $this->assertEquals($gradebefore, $DB->get_record('grade_grades', ['id' => $gradebefore->id], '*', MUST_EXIST));
+    }
+
+    /**
+     * Invalid submissions are reported without preventing later submissions in the batch from updating.
+     */
+    public function test_submission_batch_continues_after_invalid_records(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $course = $this->getDataGenerator()->create_course();
+        $workshop = $this->getDataGenerator()->create_module('workshop', ['course' => $course->id]);
+        $otherworkshop = $this->getDataGenerator()->create_module('workshop', ['course' => $course->id]);
+        $cm = get_coursemodule_from_instance('workshop', $workshop->id, 0, false, MUST_EXIST);
+        $othercm = get_coursemodule_from_instance('workshop', $otherworkshop->id, 0, false, MUST_EXIST);
+        $owner = $this->getDataGenerator()->create_user();
+        $otherrecord = (object)[
+            'cm' => $othercm->id,
+            'userid' => $owner->id,
+            'identifier' => 'other-workshop-answer',
+            'externalid' => '34567',
+            'similarityscore' => 10,
+        ];
+        $otherrecord->id = $DB->insert_record('plagiarism_turnitin_files', $otherrecord);
+        $record = (object)[
+            'cm' => $cm->id,
+            'userid' => $owner->id,
+            'identifier' => 'workshop-answer',
+            'externalid' => '45678',
+            'similarityscore' => 10,
+        ];
+        $record->id = $DB->insert_record('plagiarism_turnitin_files', $record);
+
+        $missing = new \Integrations\PhpSdk\TiiSubmission();
+        $missing->setSubmissionId(12345);
+        $mismatched = new \Integrations\PhpSdk\TiiSubmission();
+        $mismatched->setSubmissionId(34567);
+        $mismatched->setOverallSimilarity(80);
+        $valid = new \Integrations\PhpSdk\TiiSubmission();
+        $valid->setSubmissionId(45678);
+        $valid->setOverallSimilarity(40);
+
+        $comms = $this->getMockBuilder(\turnitin_comms::class)
+            ->disableOriginalConstructor()
+            ->onlyMethods(['handle_exceptions'])
+            ->getMock();
+        $comms->expects($this->exactly(2))->method('handle_exceptions')
+            ->with($this->isInstanceOf(\Exception::class), 'tiisubmissiongeterror', false);
+        $plugin = new \plagiarism_plugin_turnitin();
+        $updatebatch = new \ReflectionMethod($plugin, 'update_submission_batch');
+        $updatebatch->setAccessible(true);
+
+        $this->assertFalse($updatebatch->invoke($plugin, $cm, [$missing, $mismatched, $valid], $comms));
+        $this->assertEquals(10, $DB->get_field('plagiarism_turnitin_files', 'similarityscore', ['id' => $otherrecord->id]));
+        $this->assertEquals(40, $DB->get_field('plagiarism_turnitin_files', 'similarityscore', ['id' => $record->id]));
+    }
+
+    /**
+     * Graders must have a teacher role in the course and the activity grading capability.
+     */
+    public function test_is_course_grader(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $course = $this->getDataGenerator()->create_course();
+        $quiz = $this->getDataGenerator()->create_module('quiz', ['course' => $course->id]);
+        $cm = get_coursemodule_from_instance('quiz', $quiz->id, 0, false, MUST_EXIST);
+        $coursecontext = \context_course::instance($course->id);
+        $modulecontext = \context_module::instance($cm->id);
+        $teacherrole = $DB->get_record('role', ['shortname' => 'teacher'], '*', MUST_EXIST);
+        $editingrole = $DB->get_record('role', ['shortname' => 'editingteacher'], '*', MUST_EXIST);
+        $studentrole = $DB->get_record('role', ['shortname' => 'student'], '*', MUST_EXIST);
+        $teacher = $this->getDataGenerator()->create_user();
+        $editingteacher = $this->getDataGenerator()->create_user();
+        $student = $this->getDataGenerator()->create_user();
+        $activityteacher = $this->getDataGenerator()->create_user();
+        role_assign($teacherrole->id, $teacher->id, $coursecontext->id);
+        role_assign($editingrole->id, $editingteacher->id, $coursecontext->id);
+        role_assign($studentrole->id, $student->id, $coursecontext->id);
+        role_assign($teacherrole->id, $activityteacher->id, $modulecontext->id);
+        assign_capability('mod/quiz:grade', CAP_ALLOW, $studentrole->id, $modulecontext->id, true);
+        accesslib_clear_all_caches_for_unit_testing();
+
+        $plugin = new \plagiarism_plugin_turnitin();
+        $this->assertTrue($plugin->is_course_grader($cm, $teacher->id));
+        $this->assertTrue($plugin->is_course_grader($cm, $editingteacher->id));
+        $this->assertFalse($plugin->is_course_grader($cm, $student->id));
+        $this->assertFalse($plugin->is_course_grader($cm, $activityteacher->id));
+
+        assign_capability('mod/quiz:grade', CAP_PROHIBIT, $teacherrole->id, $modulecontext->id, true);
+        accesslib_clear_all_caches_for_unit_testing();
+        $this->assertFalse($plugin->is_course_grader($cm, $teacher->id));
+    }
+
+    /**
      * Test that the plugin is configured correctly.
      *
      * @return void

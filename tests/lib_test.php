@@ -141,16 +141,103 @@ final class lib_test extends \advanced_testcase {
         $this->assertEquals(30, $DB->get_field('plagiarism_turnitin_files', 'grade', ['id' => $record->id]));
         $this->assertEquals($gradebefore, $DB->get_record('grade_grades', ['id' => $gradebefore->id], '*', MUST_EXIST));
 
-        $this->assertTrue($update->invoke($plugin, $cm, $record->id, $submission, $owner->id));
         $ownitem = $DB->get_record('grade_items', [
             'courseid' => $course->id,
             'itemmodule' => 'workshop',
             'iteminstance' => $workshop->id,
             'itemnumber' => 0,
         ], '*', MUST_EXIST);
+        $owngradebefore = $DB->get_record('grade_grades',
+            ['itemid' => $ownitem->id, 'userid' => $owner->id], '*', MUST_EXIST);
+
+        // An owner refresh only updates metadata.
+        $submission->setOverallSimilarity(55);
+        $this->assertTrue($update->invoke($plugin, $cm, $record->id, $submission, $owner->id));
+        $this->assertEquals(55, $DB->get_field('plagiarism_turnitin_files', 'similarityscore', ['id' => $record->id]));
+        $this->assertEquals(30, $DB->get_field('plagiarism_turnitin_files', 'grade', ['id' => $record->id]));
+        $this->assertEquals($owngradebefore, $DB->get_record('grade_grades', ['id' => $owngradebefore->id], '*', MUST_EXIST));
+
+        // A grader refresh writes the gradebook.
+        $this->assertTrue($update->invoke($plugin, $cm, $record->id, $submission, null));
+        $this->assertEquals(80, $DB->get_field('plagiarism_turnitin_files', 'grade', ['id' => $record->id]));
         $this->assertEquals(80, $DB->get_field('grade_grades', 'rawgrade',
             ['itemid' => $ownitem->id, 'userid' => $owner->id], MUST_EXIST));
         $this->assertEquals($gradebefore, $DB->get_record('grade_grades', ['id' => $gradebefore->id], '*', MUST_EXIST));
+    }
+
+    /**
+     * An owner refresh on an assignment never writes Moodle grades, and a later grader refresh still does.
+     */
+    public function test_assign_owner_refresh_is_metadata_only(): void {
+        global $CFG, $DB;
+
+        require_once($CFG->libdir . '/gradelib.php');
+        $this->resetAfterTest();
+        $course = $this->getDataGenerator()->create_course();
+        $assign = $this->getDataGenerator()->create_module('assign', ['course' => $course->id, 'grade' => 100]);
+        $cm = get_coursemodule_from_instance('assign', $assign->id, 0, false, MUST_EXIST);
+        $owner = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $teacher = $this->getDataGenerator()->create_and_enrol($course, 'editingteacher');
+
+        $assignsubmissionid = $DB->insert_record('assign_submission', (object)[
+            'assignment' => $assign->id,
+            'userid' => $owner->id,
+            'timecreated' => time(),
+            'timemodified' => time(),
+            'status' => 'submitted',
+            'groupid' => 0,
+            'attemptnumber' => 0,
+            'latest' => 1,
+        ]);
+        $DB->insert_record('assignsubmission_onlinetext', (object)[
+            'assignment' => $assign->id,
+            'submission' => $assignsubmissionid,
+            'onlinetext' => 'answer',
+            'onlineformat' => FORMAT_HTML,
+        ]);
+
+        $record = (object)[
+            'cm' => $cm->id,
+            'userid' => $owner->id,
+            'identifier' => sha1('text_content cm'.$cm->id.' itemid'.$assignsubmissionid.' answer'),
+            'externalid' => '56789',
+            'submissiontype' => 'text_content',
+        ];
+        $record->id = $DB->insert_record('plagiarism_turnitin_files', $record);
+
+        $gradeitem = $DB->get_record('grade_items', [
+            'courseid' => $course->id,
+            'itemmodule' => 'assign',
+            'iteminstance' => $assign->id,
+            'itemnumber' => 0,
+        ], '*', MUST_EXIST);
+
+        $submission = new \Integrations\PhpSdk\TiiSubmission();
+        $submission->setSubmissionId(56789);
+        $submission->setGrade(70);
+        $submission->setOverallSimilarity(25);
+
+        $plugin = new \plagiarism_plugin_turnitin();
+        $update = new \ReflectionMethod($plugin, 'update_submission');
+        $update->setAccessible(true);
+
+        $this->setUser($owner);
+        $this->assertTrue($update->invoke($plugin, $cm, $record->id, $submission, $owner->id));
+        $this->assertEquals(25, $DB->get_field('plagiarism_turnitin_files', 'similarityscore', ['id' => $record->id]));
+        $this->assertNull($DB->get_field('plagiarism_turnitin_files', 'grade', ['id' => $record->id]));
+        $this->assertFalse($DB->record_exists('assign_grades', ['assignment' => $assign->id]));
+        $this->assertFalse($DB->record_exists_select('grade_grades',
+            'itemid = ? AND userid = ? AND rawgrade IS NOT NULL', [$gradeitem->id, $owner->id]));
+
+        $this->setUser($teacher);
+        $this->assertTrue($update->invoke($plugin, $cm, $record->id, $submission, null));
+        $this->assertEquals(70, $DB->get_field('plagiarism_turnitin_files', 'grade', ['id' => $record->id]));
+        $assigngrade = $DB->get_record('assign_grades', ['assignment' => $assign->id, 'userid' => $owner->id],
+            '*', MUST_EXIST);
+        $this->assertEquals(70, $assigngrade->grade);
+        $this->assertEquals($teacher->id, $assigngrade->grader);
+        $this->assertEquals(70, $DB->get_field('grade_grades', 'rawgrade',
+            ['itemid' => $gradeitem->id, 'userid' => $owner->id], MUST_EXIST));
     }
 
     /**
@@ -243,6 +330,59 @@ final class lib_test extends \advanced_testcase {
         assign_capability('mod/quiz:grade', CAP_PROHIBIT, $teacherrole->id, $modulecontext->id, true);
         accesslib_clear_all_caches_for_unit_testing();
         $this->assertFalse($plugin->is_course_grader($cm, $teacher->id));
+    }
+
+    /**
+     * Forum and workshop graders need the activity grading capability, not the report viewing capability.
+     */
+    public function test_is_course_grader_uses_grading_capability(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $course = $this->getDataGenerator()->create_course();
+        $teacher = $this->getDataGenerator()->create_and_enrol($course, 'teacher');
+        $teacherrole = $DB->get_record('role', ['shortname' => 'teacher'], '*', MUST_EXIST);
+        $plugin = new \plagiarism_plugin_turnitin();
+
+        $capabilities = ['forum' => 'mod/forum:grade', 'workshop' => 'mod/workshop:overridegrades'];
+        foreach ($capabilities as $modname => $capability) {
+            $module = $this->getDataGenerator()->create_module($modname, ['course' => $course->id]);
+            $cm = get_coursemodule_from_instance($modname, $module->id, 0, false, MUST_EXIST);
+            $modulecontext = \context_module::instance($cm->id);
+            $this->assertTrue($plugin->is_course_grader($cm, $teacher->id), $modname);
+
+            assign_capability($capability, CAP_PROHIBIT, $teacherrole->id, $modulecontext->id, true);
+            assign_capability('plagiarism/turnitin:viewfullreport', CAP_ALLOW, $teacherrole->id, $modulecontext->id, true);
+            accesslib_clear_all_caches_for_unit_testing();
+            $this->assertTrue(has_capability('plagiarism/turnitin:viewfullreport', $modulecontext, $teacher->id));
+            $this->assertFalse($plugin->is_course_grader($cm, $teacher->id), $modname);
+        }
+    }
+
+    /**
+     * Only the submission owner or a course grader may refresh a submission.
+     */
+    public function test_can_refresh_submission(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $course = $this->getDataGenerator()->create_course();
+        $assign = $this->getDataGenerator()->create_module('assign', ['course' => $course->id]);
+        $cm = get_coursemodule_from_instance('assign', $assign->id, 0, false, MUST_EXIST);
+        $owner = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $otherstudent = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $grader = $this->getDataGenerator()->create_and_enrol($course, 'editingteacher');
+        $categoryteacher = $this->getDataGenerator()->create_user();
+        $editingrole = $DB->get_record('role', ['shortname' => 'editingteacher'], '*', MUST_EXIST);
+        role_assign($editingrole->id, $categoryteacher->id, \context_coursecat::instance($course->category)->id);
+        accesslib_clear_all_caches_for_unit_testing();
+
+        $plugin = new \plagiarism_plugin_turnitin();
+        $this->assertTrue($plugin->can_refresh_submission($cm, $owner->id, $owner->id));
+        $this->assertFalse($plugin->can_refresh_submission($cm, $owner->id, $otherstudent->id));
+        $this->assertTrue($plugin->can_refresh_submission($cm, $owner->id, $grader->id));
+        $this->assertFalse($plugin->can_refresh_submission($cm, $owner->id, $categoryteacher->id));
     }
 
     /**

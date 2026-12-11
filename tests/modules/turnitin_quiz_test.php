@@ -152,6 +152,12 @@ final class turnitin_quiz_test extends \advanced_testcase {
         $this->assertEquals(75, $DB->get_field('plagiarism_turnitin_files', 'grade', ['id' => $record->id]));
         $this->assertEquals(0.75, $quizattemptclass::create($attempt->id)->get_sum_marks());
 
+        // An owner refresh does not change quiz marks.
+        $this->assertTrue($update->invoke($plugin, $cm, $record->id, $submission, $user->id));
+        $this->assertEquals(75, $DB->get_field('plagiarism_turnitin_files', 'grade', ['id' => $record->id]));
+        $this->assertEquals(0.75, $quizattemptclass::create($attempt->id)->get_sum_marks());
+        $this->assertEquals(75.0, quiz_get_best_grade($quiz, $user->id));
+
         $this->assertTrue($update->invoke($plugin, $cm, $record->id, $submission));
         $this->assertEquals(40, $DB->get_field('plagiarism_turnitin_files', 'grade', ['id' => $record->id]));
         $this->assertEquals(0.4, $quizattemptclass::create($attempt->id)->get_sum_marks());

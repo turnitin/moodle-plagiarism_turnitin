@@ -109,6 +109,10 @@ switch ($action) {
 
         $submissionid = optional_param('submission', 0, PARAM_INT);
 
+        if (empty($submissionid) && !$isgrader) {
+            throw new \moodle_exception('nopermissions', 'error', '', 'refresh grades');
+        }
+
         if ($isgrader) {
             $pluginturnitin->update_rubric_from_tii($cm);
             $return["status"] = $pluginturnitin->update_grades_from_tii($cm);

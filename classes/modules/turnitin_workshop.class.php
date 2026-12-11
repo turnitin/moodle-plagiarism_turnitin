@@ -69,6 +69,15 @@ class turnitin_workshop {
     }
 
     /**
+     * The capability required to grade submissions in this activity.
+     *
+     * @return string
+     */
+    public function get_grader_capability() {
+        return 'mod/workshop:overridegrades';
+    }
+
+    /**
      * Whether the user is enrolled on the course and has the capability to submit a workshop submission
      *
      * @param context $context The context

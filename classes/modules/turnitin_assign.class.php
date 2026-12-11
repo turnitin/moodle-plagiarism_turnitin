@@ -69,6 +69,15 @@ class turnitin_assign {
     }
 
     /**
+     * The capability required to grade submissions in this activity.
+     *
+     * @return string
+     */
+    public function get_grader_capability() {
+        return 'mod/assign:grade';
+    }
+
+    /**
      * Get the author of the submission
      *
      * @param int $itemid The item id

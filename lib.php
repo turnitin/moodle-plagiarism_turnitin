@@ -854,6 +854,13 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
             $istutor = $moduleobject->is_tutor($ctxmodule);
         }
 
+        // Work out if logged in user can refresh grades from Turnitin for this activity.
+        static $isgrader = [];
+        if (!isset($isgrader[$cm->id])) {
+            $isgrader[$cm->id] = $this->is_course_grader($cm, $USER->id);
+        }
+        $canrefresh = ($isgrader[$cm->id] || (isset($linkarray['userid']) && $linkarray['userid'] == $USER->id)) ? '1' : '0';
+
         // Define the timestamp for updating Peermark Assignments.
         if (empty($_SESSION["updated_pm"][$cm->id]) && $config->plagiarism_turnitin_enablepeermark) {
             $_SESSION["updated_pm"][$cm->id] = (time() - (60 * 5));
@@ -1172,7 +1179,7 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
                                 $ordivclass = 'row_score pp_origreport '.$useropenclass.' origreport_'.$plagiarismfile->externalid.'_'.
                                     $linkarray["cmid"];
                                 $output .= html_writer::tag('div', $orscorehtml, ['class' => $ordivclass, 'tabindex' => '0',
-                                    'role' => 'link']);
+                                    'role' => 'link', 'data-refresh' => $canrefresh, ]);
                             }
                         }
 
@@ -1181,7 +1188,8 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
                                 'class' => 'tii_tooltip score_colour score_colour_ score_no_orcapable', ]);
                             // This class is applied so that only the user who submitted or a tutor can open the DV.
                             $useropenclass = ($USER->id == $linkarray["userid"] || $istutor) ? 'pp_origreport_open' : '';
-                            $output .= html_writer::tag('div', $notorlink, ['class' => 'row_score pp_origreport '.$useropenclass]);
+                            $output .= html_writer::tag('div', $notorlink, ['class' => 'row_score pp_origreport '.$useropenclass,
+                                'data-refresh' => $canrefresh, ]);
                         }
 
                         // Check if blind marking is on and revealidentities is not set yet.
@@ -1211,6 +1219,7 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
                                                         'class' => 'pp_grademark_open tii_tooltip grademark_'.
                                                             $plagiarismfile->externalid.
                                                                         '_'.$linkarray["cmid"], 'tabindex' => '0', 'role' => 'link',
+                                                        'data-refresh' => $canrefresh,
                                                     ]);
 
                             // Put in div placeholder for DV launch form.
@@ -1491,8 +1500,6 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
      * @return bool|int
      */
     public function update_grades_from_tii($cm) {
-        global $DB;
-
         $submissionids = $this->fetch_updated_paper_ids_from_turnitin($cm);
         if ($submissionids === false || count($submissionids) < 1) {
             return false;
@@ -1514,11 +1521,7 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
                 $response = $turnitincall->readSubmissions($submission);
                 $readsubmissions = $response->getSubmissions();
 
-                foreach ($readsubmissions as $readsubmission) {
-                    $submissiondata = $DB->get_record('plagiarism_turnitin_files',
-                                                        ['externalid' => $readsubmission->getSubmissionId()], 'id');
-                    $return = $this->update_submission($cm, $submissiondata->id, $readsubmission);
-                }
+                $return = $this->update_submission_batch($cm, $readsubmissions, $turnitincomms) && $return;
 
             } catch (Exception $e) {
                 $turnitincomms->handle_exceptions($e, 'tiisubmissiongeterror', false);
@@ -1530,15 +1533,90 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
     }
 
     /**
-     * Update grade from Turnitin.
+     * Update each submission independently so an invalid record does not stop the rest of the batch.
+     *
+     * @param object $cm The course module.
+     * @param TiiSubmission[] $submissions The submissions returned by Turnitin.
+     * @param turnitin_comms $turnitincomms The communications handler.
+     * @return bool Whether all submissions were updated successfully.
+     */
+    private function update_submission_batch($cm, $submissions, $turnitincomms) {
+        global $DB;
+
+        $success = true;
+        foreach ($submissions as $submission) {
+            try {
+                $submissiondata = $DB->get_record('plagiarism_turnitin_files',
+                    ['externalid' => $submission->getSubmissionId()], 'id', MUST_EXIST);
+                $success = $this->update_submission($cm, $submissiondata->id, $submission) && $success;
+            } catch (Exception $e) {
+                $turnitincomms->handle_exceptions($e, 'tiisubmissiongeterror', false);
+                $success = false;
+            }
+        }
+
+        return $success;
+    }
+
+    /**
+     * Check whether a course teacher holds the activity's grading capability.
+     *
+     * @param object $cm The course module.
+     * @param int $userid The user id.
+     * @return bool
+     */
+    public function is_course_grader($cm, $userid) {
+        $coursecontext = context_course::instance($cm->course);
+        $roles = get_user_roles($coursecontext, $userid, false);
+        $isteacher = false;
+        foreach ($roles as $role) {
+            if (in_array($role->shortname, ['teacher', 'editingteacher'], true)) {
+                $isteacher = true;
+                break;
+            }
+        }
+
+        if (!$isteacher) {
+            return false;
+        }
+
+        $moduleclass = 'turnitin_'.$cm->modname;
+        $moduleobject = new $moduleclass();
+        return has_capability($moduleobject->get_grader_capability(), context_module::instance($cm->id), $userid);
+    }
+
+    /**
+     * Whether the user may refresh a single submission from Turnitin.
+     *
+     * @param object $cm The course module.
+     * @param int $submissionuserid The owner of the submission.
+     * @param int $userid The user requesting the refresh.
+     * @return bool
+     */
+    public function can_refresh_submission($cm, $submissionuserid, $userid) {
+        return $submissionuserid == $userid || $this->is_course_grader($cm, $userid);
+    }
+
+    /**
+     * Update a grade from Turnitin for a course grader or the submission owner.
+     *
+     * Graders get a full refresh. Owners who are not graders only refresh submission metadata.
      *
      * @param object $cm The course module.
      * @param int $submissionid The submission id.
      * @return bool
      */
     public function update_grade_from_tii($cm, $submissionid) {
-        global $DB;
+        global $DB, $USER;
         $return = true;
+
+        $submissiondata = $DB->get_record('plagiarism_turnitin_files', ['externalid' => $submissionid],
+            'id, cm, userid', MUST_EXIST);
+        $isgrader = $this->is_course_grader($cm, $USER->id);
+        if ($submissiondata->cm != $cm->id ||
+                (!$isgrader && !$this->can_refresh_submission($cm, $submissiondata->userid, $USER->id))) {
+            throw new moodle_exception('nopermissions', 'error', '', 'update this submission');
+        }
 
         // Initialise Comms Object.
         $turnitincomms = new turnitin_comms();
@@ -1551,11 +1629,11 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
             $response = $turnitincall->readSubmission($submission);
 
             $readsubmission = $response->getSubmission();
-
-            $submissiondata = $DB->get_record('plagiarism_turnitin_files',
-                                                ['externalid' => $readsubmission->getSubmissionId()], 'id');
-
-            $this->update_submission($cm, $submissiondata->id, $readsubmission);
+            if ((string)$readsubmission->getSubmissionId() !== (string)$submissionid) {
+                throw new moodle_exception('invalidrecord', 'error');
+            }
+            $ownerid = $isgrader ? null : $USER->id;
+            $return = $this->update_submission($cm, $submissiondata->id, $readsubmission, $ownerid);
 
         } catch (Exception $e) {
             $turnitincomms->handle_exceptions($e, 'tiisubmissionsgeterror', false);
@@ -1571,19 +1649,25 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
      * @param object $cm The course module.
      * @param int $submissionid The submission id.
      * @param TiiSubmission $tiisubmission The Turnitin submission.
+     * @param int|null $ownerid Submission owner for an owner-initiated, metadata-only refresh.
      * @return bool|int
      * @throws dml_exception
      * @throws dml_transaction_exception
      */
-    private function update_submission($cm, $submissionid, $tiisubmission) {
+    private function update_submission($cm, $submissionid, $tiisubmission, $ownerid = null) {
         global $DB;
 
         $return = true;
         $updaterequired = false;
 
-        $fields = 'id, cm, userid, identifier, itemid, similarityscore, grade, submissiontype, orcapable,';
+        $fields = 'id, cm, userid, externalid, identifier, itemid, similarityscore, grade, submissiontype, orcapable,';
         $fields .= 'student_read, gm_feedback, errorcode';
-        if ($submissiondata = $DB->get_record('plagiarism_turnitin_files', ['id' => $submissionid], $fields)) {
+        if ($submissiondata = $DB->get_record('plagiarism_turnitin_files', ['id' => $submissionid], $fields, MUST_EXIST)) {
+            if ($submissiondata->cm != $cm->id ||
+                    ($ownerid !== null && $submissiondata->userid != $ownerid) ||
+                    (string)$submissiondata->externalid !== (string)$tiisubmission->getSubmissionId()) {
+                throw new moodle_exception('nopermissions', 'error', '', 'update this submission');
+            }
 
             // Build Plagiarism file object.
             $plagiarismfile = new stdClass();
@@ -1595,7 +1679,10 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
                 $plagiarismfile->similarityscore = $tiisubmission->getTranslatedOverallSimilarity();
                 $plagiarismfile->transmatch = 1;
             }
-            $plagiarismfile->grade = ($tiisubmission->getGrade() == '') ? null : $tiisubmission->getGrade();
+            $ownermode = $ownerid !== null;
+            if (!$ownermode) {
+                $plagiarismfile->grade = ($tiisubmission->getGrade() == '') ? null : $tiisubmission->getGrade();
+            }
             $plagiarismfile->orcapable = ($tiisubmission->getOriginalityReportCapable() == 1) ? 1 : 0;
             $plagiarismfile->gm_feedback = $tiisubmission->getFeedbackExists();
 
@@ -1613,12 +1700,21 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
                 strtotime($tiisubmission->getAuthorLastViewedFeedback()) : 0;
 
             // Identify if an update is required for the similarity score and grade.
+            // Owner refreshes never touch the grade, so it is excluded from change detection.
             if ($submissiondata->similarityscore != $plagiarismfile->similarityscore ||
-                $submissiondata->grade != $plagiarismfile->grade ||
+                (!$ownermode && $submissiondata->grade != $plagiarismfile->grade) ||
                 $submissiondata->orcapable != $plagiarismfile->orcapable ||
                 $submissiondata->student_read != $plagiarismfile->student_read ||
                 $submissiondata->gm_feedback != $plagiarismfile->gm_feedback) {
                 $updaterequired = true;
+            }
+
+            // Owner refreshes only update Turnitin metadata, never Moodle grades.
+            if ($ownermode) {
+                if ($updaterequired) {
+                    $DB->update_record('plagiarism_turnitin_files', $plagiarismfile);
+                }
+                return true;
             }
 
             // Don't update grademark if the submission is not part of the latest attempt.
@@ -1677,7 +1773,8 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
 
                 // Update grades, for the quiz we update marks for questions instead.
                 if ($cm->modname == "quiz") {
-                    $quiz = $DB->get_record('quiz', ['id' => $cm->instance]);
+                    $submissioncm = get_coursemodule_from_id('quiz', $submissiondata->cm, 0, false, MUST_EXIST);
+                    $quiz = $DB->get_record('quiz', ['id' => $submissioncm->instance], '*', MUST_EXIST);
                     $tq = new turnitin_quiz();
                     if (!is_null($plagiarismfile->grade)) {
                         $tq->update_mark(

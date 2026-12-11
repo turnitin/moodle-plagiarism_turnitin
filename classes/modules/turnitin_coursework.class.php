@@ -70,6 +70,15 @@ class turnitin_coursework {
     }
 
     /**
+     * The capability required to grade submissions in this activity.
+     *
+     * @return string
+     */
+    public function get_grader_capability() {
+        return 'mod/coursework:addinitialgrade';
+    }
+
+    /**
      * Whether the user is enrolled on the course and has the capability to submit coursework
      *
      * @param context $context The context

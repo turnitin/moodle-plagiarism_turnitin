@@ -45,6 +45,8 @@ final class turnitin_quiz_test extends \advanced_testcase {
      * @copyright 2014 Tim Hunt
      */
     public function test_update_mark(): void {
+        global $DB;
+
         $this->resetAfterTest();
 
         // Create a user, course, and quiz activity with an essay question.
@@ -98,5 +100,67 @@ final class turnitin_quiz_test extends \advanced_testcase {
         $this->assertEquals(0.75, $attemptobj->get_sum_marks());
         $grade = quiz_get_best_grade($quiz, $user->id);
         $this->assertEquals(75.0, $grade);
+
+        $otherquiz = $generator->create_instance(['course' => $course->id, 'grade' => 10]);
+        $cm = get_coursemodule_from_instance('quiz', $quiz->id, 0, false, MUST_EXIST);
+        $othercm = get_coursemodule_from_instance('quiz', $otherquiz->id, 0, false, MUST_EXIST);
+        $record = (object)[
+            'cm' => $cm->id,
+            'userid' => $user->id,
+            'identifier' => $identifier,
+            'externalid' => '12345',
+            'itemid' => $attempt->id,
+            'grade' => 75,
+            'submissiontype' => 'quiz_answer',
+        ];
+        $record->id = $DB->insert_record('plagiarism_turnitin_files', $record);
+        $submission = new \Integrations\PhpSdk\TiiSubmission();
+        $submission->setSubmissionId(12345);
+        $submission->setGrade(40);
+
+        $plugin = new \plagiarism_plugin_turnitin();
+        $update = new \ReflectionMethod($plugin, 'update_submission');
+        $update->setAccessible(true);
+
+        try {
+            $update->invoke($plugin, $othercm, $record->id, $submission);
+            $this->fail('A submission must not be updated using another quiz.');
+        } catch (\moodle_exception $e) {
+            $this->assertEquals('nopermissions', $e->errorcode);
+        }
+        $this->assertEquals(75, $DB->get_field('plagiarism_turnitin_files', 'grade', ['id' => $record->id]));
+        $this->assertEquals(0.75, $quizattemptclass::create($attempt->id)->get_sum_marks());
+
+        $submission->setSubmissionId(54321);
+        try {
+            $update->invoke($plugin, $cm, $record->id, $submission);
+            $this->fail('A response must match the local submission.');
+        } catch (\moodle_exception $e) {
+            $this->assertEquals('nopermissions', $e->errorcode);
+        }
+        $this->assertEquals(75, $DB->get_field('plagiarism_turnitin_files', 'grade', ['id' => $record->id]));
+        $this->assertEquals(0.75, $quizattemptclass::create($attempt->id)->get_sum_marks());
+
+        $submission->setSubmissionId(12345);
+        $otheruser = $this->getDataGenerator()->create_user();
+        try {
+            $update->invoke($plugin, $cm, $record->id, $submission, $otheruser->id);
+            $this->fail('An owner-initiated refresh must still belong to the same user.');
+        } catch (\moodle_exception $e) {
+            $this->assertEquals('nopermissions', $e->errorcode);
+        }
+        $this->assertEquals(75, $DB->get_field('plagiarism_turnitin_files', 'grade', ['id' => $record->id]));
+        $this->assertEquals(0.75, $quizattemptclass::create($attempt->id)->get_sum_marks());
+
+        // An owner refresh does not change quiz marks.
+        $this->assertTrue($update->invoke($plugin, $cm, $record->id, $submission, $user->id));
+        $this->assertEquals(75, $DB->get_field('plagiarism_turnitin_files', 'grade', ['id' => $record->id]));
+        $this->assertEquals(0.75, $quizattemptclass::create($attempt->id)->get_sum_marks());
+        $this->assertEquals(75.0, quiz_get_best_grade($quiz, $user->id));
+
+        $this->assertTrue($update->invoke($plugin, $cm, $record->id, $submission));
+        $this->assertEquals(40, $DB->get_field('plagiarism_turnitin_files', 'grade', ['id' => $record->id]));
+        $this->assertEquals(0.4, $quizattemptclass::create($attempt->id)->get_sum_marks());
+        $this->assertEquals(40.0, quiz_get_best_grade($quiz, $user->id));
     }
 }

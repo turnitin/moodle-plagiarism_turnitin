@@ -157,9 +157,10 @@ class turnitin_view {
             // Refresh Grades.
             $refreshgrades = '';
             if ($cmid != 0) {
-                // If assignment has submissions then show a refresh grades button.
+                // If assignment has submissions and the user can grade it then show a refresh grades button.
                 $numsubs = $DB->count_records('plagiarism_turnitin_files', ['cm' => $cmid]);
-                if ($numsubs > 0) {
+                if ($numsubs > 0 && $plagiarismturnitin->is_course_grader(
+                        get_coursemodule_from_id('', $cmid, 0, false, MUST_EXIST), $USER->id)) {
                     $refreshgrades = html_writer::tag(
                         'div',
                         html_writer::tag(

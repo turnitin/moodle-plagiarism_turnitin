@@ -262,30 +262,39 @@ switch ($action) {
         $tiisubmission = new turnitin_submission($submissionid,
                                                 ['forumdata' => $forumdata, 'forumpost' => $forumpost]);
 
+        // Authorise against the submission's own course module, not the client-supplied cmid.
+        if (!$tiisubmission->current_user_can_requeue()) {
+            throw new \moodle_exception('nopermissions', 'error', '', get_string('resubmittoturnitin', 'plagiarism_turnitin'));
+        }
+
         if ($tiisubmission->recreate_submission_event()) {
             $return = ['success' => true];
         }
         break;
 
     case "resubmit_events":
-
         if (!confirm_sesskey()) {
             throw new \moodle_exception('invalidsesskey', 'error');
         }
 
-        $submissionids = optional_param_array('submission_ids', [], PARAM_INT);
+        // Bulk resubmission is only offered on the admin errors page (settings.php?do=errors).
+        $PAGE->set_context(context_system::instance());
+        if (!is_siteadmin()) {
+            throw new \moodle_exception('accessdenied', 'admin');
+        }
 
         $submissionids = optional_param_array('submission_ids', [], PARAM_INT);
-        $errors = [];
-        $return['success'] = true;
-        foreach ($submissionids as $submissionid) {
-            $tiisubmission = new turnitin_submission($submissionid);
-            if (!$tiisubmission->recreate_submission_event()) {
-                $return['success'] = false;
-                $errors[] = $submissionid;
-            }
+        $return = turnitin_submission::recreate_submission_events($submissionids);
+
+        // Shown on the errors page that the JS redirects to after this request.
+        $message = get_string('pperrorsresubmitted', 'plagiarism_turnitin', $return['requeued']);
+        if ($return['remaining'] > 0) {
+            $message .= ' '.get_string('pperrorsresubmitlimit', 'plagiarism_turnitin', [
+                'limit' => PLAGIARISM_TURNITIN_RESUBMIT_EVENTS_LIMIT,
+                'remaining' => $return['remaining'],
+            ]);
         }
-        $return['errors'] = $errors;
+        $_SESSION['notice'] = ['message' => $message, 'type' => 'general'];
         break;
 
     case "test_connection":

@@ -411,7 +411,7 @@ class turnitin_view {
     public function show_file_errors_table($page = 0) {
         global $CFG, $OUTPUT;
 
-        $limit = 100;
+        $limit = PLAGIARISM_TURNITIN_RESUBMIT_EVENTS_LIMIT;
         $offset = $page * $limit;
 
         $plagiarismpluginturnitin = new plagiarism_plugin_turnitin();

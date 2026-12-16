@@ -594,4 +594,100 @@ final class lib_test extends \advanced_testcase {
             $this->assertObjectNotHasAttribute("plagiarism_turnitin_test", $config);
         }
     }
+
+    /**
+     * Seed an existing site default so save_default_settings() exercises both the update and insert paths.
+     *
+     * @return \plagiarism_plugin_turnitin
+     */
+    private function seed_default_settings(): \plagiarism_plugin_turnitin {
+        global $DB;
+
+        $DB->insert_record('plagiarism_turnitin_config', (object)[
+            'cm' => null,
+            'name' => 'use_turnitin',
+            'value' => '0',
+            'config_hash' => '_use_turnitin',
+        ]);
+
+        return new \plagiarism_plugin_turnitin();
+    }
+
+    /**
+     * Saving default settings without a valid sesskey must not change the site defaults.
+     */
+    public function test_save_default_settings_requires_sesskey(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $plugin = $this->seed_default_settings();
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+
+        foreach ([null, 'invalid'] as $sesskey) {
+            $_POST = ['use_turnitin' => '1'];
+            if (!is_null($sesskey)) {
+                $_POST['sesskey'] = $sesskey;
+            }
+            try {
+                $plugin->save_default_settings($plugin->get_settings());
+                $this->fail('Expected moodle_exception for missing or invalid sesskey.');
+            } catch (\moodle_exception $e) {
+                $this->assertEquals(is_null($sesskey) ? 'missingparam' : 'invalidsesskey', $e->errorcode);
+            }
+            $this->assertEquals(1, $DB->count_records('plagiarism_turnitin_config'));
+            $this->assertEquals('0', $DB->get_field('plagiarism_turnitin_config', 'value',
+                ['cm' => null, 'name' => 'use_turnitin']));
+        }
+    }
+
+    /**
+     * Saving default settings via GET must be rejected even with a valid sesskey.
+     */
+    public function test_save_default_settings_requires_post(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $plugin = $this->seed_default_settings();
+        $_SERVER['REQUEST_METHOD'] = 'GET';
+        $_GET = ['use_turnitin' => '1', 'sesskey' => sesskey()];
+
+        try {
+            $plugin->save_default_settings($plugin->get_settings());
+            $this->fail('Expected moodle_exception for GET request.');
+        } catch (\moodle_exception $e) {
+            $this->assertEquals('invalidrequest', $e->errorcode);
+        }
+        $this->assertEquals(1, $DB->count_records('plagiarism_turnitin_config'));
+        $this->assertEquals('0', $DB->get_field('plagiarism_turnitin_config', 'value',
+            ['cm' => null, 'name' => 'use_turnitin']));
+    }
+
+    /**
+     * A valid POST with sesskey updates existing defaults and inserts new ones, including lock settings.
+     */
+    public function test_save_default_settings_saves_defaults(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $plugin = $this->seed_default_settings();
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+        $_POST = [
+            'sesskey' => sesskey(),
+            'use_turnitin' => '1',
+            'use_turnitin_lock' => '1',
+            'plagiarism_locked_message' => 'Locked by admin',
+        ];
+
+        $plugin->save_default_settings($plugin->get_settings());
+
+        $defaults = $DB->get_records_menu('plagiarism_turnitin_config', ['cm' => null], '', 'name,value');
+        $this->assertCount(count($plugin->get_settings_fields()) * 2 + 1, $defaults);
+        $this->assertEquals('1', $defaults['use_turnitin']);
+        $this->assertEquals('1', $defaults['use_turnitin_lock']);
+        $this->assertEquals('Locked by admin', $defaults['plagiarism_locked_message']);
+        $this->assertEquals(1, $DB->count_records('plagiarism_turnitin_config', ['cm' => null, 'name' => 'use_turnitin']));
+    }
 }

@@ -381,6 +381,44 @@ class turnitin_user {
 
 
     /**
+     * Unlink, and optionally relink, the given Turnitin user mappings.
+     *
+     * Mappings whose Moodle user no longer exists are deleted. Unknown mapping ids are ignored.
+     *
+     * @param array $userids plagiarism_turnitin_users ids.
+     * @param bool $relink Whether to recreate the user in Turnitin after unlinking.
+     * @return void
+     * @throws moodle_exception If the sesskey is invalid or the request is not a POST.
+     */
+    public static function process_unlink_relink_users(array $userids, bool $relink) {
+        global $DB;
+
+        require_sesskey();
+        if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+            throw new \moodle_exception('invalidrequest', 'error');
+        }
+
+        foreach (clean_param_array($userids, PARAM_INT) as $tiiid) {
+            $tuser = $DB->get_record('plagiarism_turnitin_users', ['id' => $tiiid]);
+            if (!$tuser) {
+                continue;
+            }
+
+            if ($muser = $DB->get_record('user', ['id' => $tuser->userid])) {
+                $user = new turnitin_user($muser->id, null, null, null, false);
+                $user->unlink_user($tiiid);
+
+                if ($relink) {
+                    // The user object will create user in Turnitin.
+                    new turnitin_user($muser->id);
+                }
+            } else {
+                $DB->delete_records('plagiarism_turnitin_users', ['id' => $tiiid]);
+            }
+        }
+    }
+
+    /**
      * Save the link between the moodle user and Turnitin
      *
      * @return void

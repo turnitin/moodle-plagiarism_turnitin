@@ -510,11 +510,18 @@ class turnitin_view {
                     $rep = ['\n', '\r'];
                     $string = str_replace($fnd, $rep, get_string('deleteconfirm', 'plagiarism_turnitin'));
 
-                    $attributes["onclick"] = "return confirm('".$string."');";
-                    $cells["delete"] = new html_table_cell(html_writer::link($CFG->wwwroot.
-                                            '/plagiarism/turnitin/settings.php?do=errors&action=deletefile&id='.$k,
-                                            $OUTPUT->pix_icon('delete', get_string('deletesubmission', 'plagiarism_turnitin'),
-                                                'plagiarism_turnitin'), $attributes));
+                    $deleteurl = new moodle_url('/plagiarism/turnitin/settings.php', [
+                        'do' => 'errors',
+                        'action' => 'deletefile',
+                        'id' => $k,
+                        'sesskey' => sesskey(),
+                    ]);
+                    $attributes = ["onclick" => "return confirm('".$string."');"];
+                    $cells["delete"] = new html_table_cell(html_writer::link(
+                        $deleteurl,
+                        $OUTPUT->pix_icon('delete', get_string('deletesubmission', 'plagiarism_turnitin'), 'plagiarism_turnitin'),
+                        $attributes
+                    ));
                     $cells["delete"]->attributes['class'] = 'centered_cell';
 
                     $rows[$i] = new html_table_row($cells);

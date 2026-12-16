@@ -283,6 +283,51 @@ final class turnitin_submission_class_test extends \advanced_testcase {
         $this->assertEquals('queued', $DB->get_field('plagiarism_turnitin_files', 'statuscode', ['id' => $remainingid]));
     }
 
+    public function test_delete_error_submission_requires_sesskey(): void {
+        global $DB;
+
+        $this->setAdminUser();
+        $id = $this->create_text_submission('error');
+
+        foreach ([null, 'invalid'] as $sesskey) {
+            $_POST = is_null($sesskey) ? [] : ['sesskey' => $sesskey];
+            try {
+                \turnitin_submission::delete_error_submission($id);
+                $this->fail('Expected moodle_exception for missing or invalid sesskey.');
+            } catch (\moodle_exception $e) {
+                $this->assertEquals(is_null($sesskey) ? 'missingparam' : 'invalidsesskey', $e->errorcode);
+            }
+            $this->assertEquals('error', $DB->get_field('plagiarism_turnitin_files', 'statuscode', ['id' => $id]));
+        }
+    }
+
+    public function test_delete_error_submission_marks_errored_submission_deleted(): void {
+        global $DB;
+
+        $this->setAdminUser();
+        $id = $this->create_text_submission('error');
+        $_POST['sesskey'] = sesskey();
+
+        $this->assertTrue(\turnitin_submission::delete_error_submission($id));
+        $this->assertEquals('deleted', $DB->get_field('plagiarism_turnitin_files', 'statuscode', ['id' => $id]));
+    }
+
+    public function test_delete_error_submission_ignores_non_errored_submissions(): void {
+        global $DB;
+
+        $this->setAdminUser();
+        $_POST['sesskey'] = sesskey();
+
+        foreach (['success', 'queued', 'pending'] as $i => $statuscode) {
+            $id = $this->create_text_submission($statuscode, 8000 + $i);
+            $this->assertFalse(\turnitin_submission::delete_error_submission($id), $statuscode);
+            $this->assertEquals($statuscode, $DB->get_field('plagiarism_turnitin_files', 'statuscode', ['id' => $id]));
+        }
+
+        $this->assertFalse(\turnitin_submission::delete_error_submission(0));
+        $this->assertFalse(\turnitin_submission::delete_error_submission(999999));
+    }
+
     public function test_recreate_submission_events_requeues_only_errored_and_deduplicates(): void {
         global $DB;
 

@@ -92,6 +92,31 @@ class turnitin_submission {
     }
 
     /**
+     * Mark an errored submission as deleted.
+     *
+     * Only rows currently in the 'error' state are changed, so completed originality reports
+     * cannot be hidden from students through this action.
+     *
+     * @param int $id The plagiarism_turnitin_files id.
+     * @return bool true if the submission was marked as deleted.
+     * @throws moodle_exception If the sesskey is invalid.
+     */
+    public static function delete_error_submission(int $id): bool {
+        global $DB;
+
+        require_sesskey();
+
+        if ($id <= 0 || !$DB->record_exists('plagiarism_turnitin_files', ['id' => $id, 'statuscode' => 'error'])) {
+            return false;
+        }
+
+        return $DB->set_field('plagiarism_turnitin_files', 'statuscode', 'deleted', [
+            'id' => $id,
+            'statuscode' => 'error',
+        ]);
+    }
+
+    /**
      * Requeue a batch of errored submissions for a site administrator.
      *
      * At most PLAGIARISM_TURNITIN_RESUBMIT_EVENTS_LIMIT unique ids are processed per call so a single request

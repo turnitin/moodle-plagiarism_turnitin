@@ -89,4 +89,34 @@ final class turnitin_view_class_test extends plagiarism_turnitin_test_lib {
             $accepted);
         $this->assertStringNotContainsString('turnitin_eula_declined', $accepted);
     }
+
+    /**
+     * @covers \turnitin_view::show_file_errors_table
+     * @return void
+     */
+    public function test_show_file_errors_table_delete_link_includes_sesskey(): void {
+        global $DB;
+
+        $this->setAdminUser();
+        $course = $this->getDataGenerator()->create_course();
+        $assign = $this->getDataGenerator()->create_module('assign', ['course' => $course->id]);
+        $student = $this->getDataGenerator()->create_user();
+
+        $fileid = $DB->insert_record('plagiarism_turnitin_files', (object)[
+            'cm' => $assign->cmid,
+            'userid' => $student->id,
+            'identifier' => sha1('Student essay'),
+            'statuscode' => 'error',
+            'attempt' => 1,
+            'lastmodified' => time(),
+            'submissiontype' => 'text_content',
+            'submitter' => $student->id,
+        ]);
+
+        $html = (new \turnitin_view())->show_file_errors_table(0);
+
+        $this->assertStringContainsString('action=deletefile', $html);
+        $this->assertStringContainsString('id=' . $fileid, $html);
+        $this->assertStringContainsString('sesskey=' . sesskey(), $html);
+    }
 }

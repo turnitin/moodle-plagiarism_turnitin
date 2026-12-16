@@ -151,4 +151,83 @@ final class turnitin_user_class_test extends plagiarism_turnitin_test_lib {
         $user = $DB->get_record('plagiarism_turnitin_users', ['id' => $testuser["joins"][0]]);
         $this->assertEquals(0, $user->turnitin_uid);
     }
+
+    /**
+     * Unlinking users must be rejected without a valid sesskey.
+     *
+     * @covers \turnitin_user::process_unlink_relink_users
+     * @return void
+     */
+    public function test_process_unlink_relink_users_requires_sesskey(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $testuser = $this->make_test_users(1, ["Learner"]);
+        $tiiid = $testuser["joins"][0];
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+
+        foreach ([null, 'invalid'] as $sesskey) {
+            $_POST = is_null($sesskey) ? [] : ['sesskey' => $sesskey];
+            try {
+                \turnitin_user::process_unlink_relink_users([$tiiid], false);
+                $this->fail('Expected moodle_exception for missing or invalid sesskey.');
+            } catch (\moodle_exception $e) {
+                $this->assertEquals(is_null($sesskey) ? 'missingparam' : 'invalidsesskey', $e->errorcode);
+            }
+            $this->assertEquals(1, $DB->get_field('plagiarism_turnitin_users', 'turnitin_uid', ['id' => $tiiid]));
+        }
+    }
+
+    /**
+     * Unlinking users must be rejected for non-POST requests.
+     *
+     * @covers \turnitin_user::process_unlink_relink_users
+     * @return void
+     */
+    public function test_process_unlink_relink_users_requires_post(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $testuser = $this->make_test_users(1, ["Learner"]);
+        $tiiid = $testuser["joins"][0];
+        $_SERVER['REQUEST_METHOD'] = 'GET';
+        $_GET['sesskey'] = sesskey();
+
+        try {
+            \turnitin_user::process_unlink_relink_users([$tiiid], false);
+            $this->fail('Expected moodle_exception for GET request.');
+        } catch (\moodle_exception $e) {
+            $this->assertEquals('invalidrequest', $e->errorcode);
+        }
+        $this->assertEquals(1, $DB->get_field('plagiarism_turnitin_users', 'turnitin_uid', ['id' => $tiiid]));
+    }
+
+    /**
+     * A valid POST unlinks existing users, removes orphaned mappings and ignores unknown ids.
+     *
+     * @covers \turnitin_user::process_unlink_relink_users
+     * @return void
+     */
+    public function test_process_unlink_relink_users_unlinks_users(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $testuser = $this->make_test_users(2, ["Learner", "Learner"]);
+        $orphanid = $DB->insert_record('plagiarism_turnitin_users', (object)[
+            'userid' => 999999,
+            'turnitin_uid' => 3,
+            'user_agreement_accepted' => 1,
+        ]);
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+        $_POST['sesskey'] = sesskey();
+
+        \turnitin_user::process_unlink_relink_users([$testuser["joins"][0], $orphanid, 999999], false);
+
+        $this->assertEquals(0, $DB->get_field('plagiarism_turnitin_users', 'turnitin_uid', ['id' => $testuser["joins"][0]]));
+        $this->assertEquals(2, $DB->get_field('plagiarism_turnitin_users', 'turnitin_uid', ['id' => $testuser["joins"][1]]));
+        $this->assertFalse($DB->record_exists('plagiarism_turnitin_users', ['id' => $orphanid]));
+    }
 }

@@ -66,6 +66,12 @@ switch ($action) {
     case "get_dv_html":
         $submissionid = required_param('submissionid', PARAM_INT);
         $dvtype = optional_param('dvtype', 'default', PARAM_ALPHAEXT);
+        require_sesskey();
+
+        if (!$pluginturnitin->can_launch_dv($cm, $submissionid, $USER->id, $userrole)) {
+            throw new \moodle_exception('nopermissions', 'error', '', 'view submission');
+        }
+
         $user = new turnitin_user($USER->id, $userrole);
         $coursedata = turnitin_assignment::get_course_data($cm->course);
 

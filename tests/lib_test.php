@@ -386,6 +386,51 @@ final class lib_test extends \advanced_testcase {
     }
 
     /**
+     * A document viewer launch is bound to a paper in the requested activity, and Learners to their own paper.
+     */
+    public function test_can_launch_dv(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $course = $this->getDataGenerator()->create_course();
+        $assign = $this->getDataGenerator()->create_module('assign', ['course' => $course->id]);
+        $otherassign = $this->getDataGenerator()->create_module('assign', ['course' => $course->id]);
+        $cm = get_coursemodule_from_instance('assign', $assign->id, 0, false, MUST_EXIST);
+        $othercm = get_coursemodule_from_instance('assign', $otherassign->id, 0, false, MUST_EXIST);
+        $owner = $this->getDataGenerator()->create_user();
+        $otherstudent = $this->getDataGenerator()->create_user();
+        $teacher = $this->getDataGenerator()->create_user();
+
+        $DB->insert_record('plagiarism_turnitin_files', (object)[
+            'cm' => $cm->id,
+            'userid' => $owner->id,
+            'identifier' => 'paper',
+            'externalid' => '34567',
+        ]);
+        $DB->insert_record('plagiarism_turnitin_files', (object)[
+            'cm' => $othercm->id,
+            'userid' => $owner->id,
+            'identifier' => 'otherpaper',
+            'externalid' => '45678',
+        ]);
+
+        $plugin = new \plagiarism_plugin_turnitin();
+
+        // Learners may only launch their own paper in the requested activity.
+        $this->assertTrue($plugin->can_launch_dv($cm, 34567, $owner->id, 'Learner'));
+        $this->assertFalse($plugin->can_launch_dv($cm, 34567, $otherstudent->id, 'Learner'));
+        $this->assertFalse($plugin->can_launch_dv($cm, 45678, $owner->id, 'Learner'));
+
+        // Instructors may launch any paper, but only in the requested activity.
+        $this->assertTrue($plugin->can_launch_dv($cm, 34567, $teacher->id, 'Instructor'));
+        $this->assertFalse($plugin->can_launch_dv($cm, 45678, $teacher->id, 'Instructor'));
+
+        // An unknown paper is always rejected.
+        $this->assertFalse($plugin->can_launch_dv($cm, 99999, $owner->id, 'Learner'));
+        $this->assertFalse($plugin->can_launch_dv($cm, 99999, $teacher->id, 'Instructor'));
+    }
+
+    /**
      * Test that the plugin is configured correctly.
      *
      * @return void

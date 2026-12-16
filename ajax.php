@@ -31,16 +31,14 @@ require_once($CFG->dirroot.'/plagiarism/turnitin/classes/turnitin_user.class.php
 
 require_login();
 
-if ($_SERVER['REQUEST_METHOD'] === 'GET') {
-	  \core\session\manager::write_close();
-}
-
 $action = required_param('action', PARAM_ALPHAEXT);
 $cmid = optional_param('cmid', 0, PARAM_INT);
 $itemid = optional_param('itemid', 0, PARAM_INT);
-if ( !empty( $cmid ) ) {
-    $cm = get_coursemodule_from_id('', $cmid);
-    $context = context_course::instance($cm->course);
+if (!empty($cmid)) {
+    $cm = get_coursemodule_from_id('', $cmid, 0, false, MUST_EXIST);
+    // Enforce course/activity access and honour module-level capability overrides.
+    require_login($cm->course, false, $cm);
+    $context = context_module::instance($cm->id);
 
     // Work out user role.
     $userrole = '';
@@ -53,6 +51,10 @@ if ( !empty( $cmid ) ) {
             $userrole = (has_capability('mod/'.$cm->modname.':grade', $context)) ? 'Instructor' : 'Learner';
             break;
     }
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET') {
+	  \core\session\manager::write_close();
 }
 
 $pathnamehash = optional_param('pathnamehash', "", PARAM_ALPHANUM);
@@ -101,8 +103,10 @@ switch ($action) {
             throw new \moodle_exception('invalidsesskey', 'error');
         }
 
-        $cm = get_coursemodule_from_id('', $cmid, 0, false, MUST_EXIST);
-        require_login($cm->course, false, $cm);
+        if (empty($cmid)) {
+            throw new \moodle_exception('invalidcoursemodule', 'error');
+        }
+
         $isgrader = $pluginturnitin->is_course_grader($cm, $USER->id);
 
         include_once($CFG->libdir."/gradelib.php");
@@ -144,8 +148,14 @@ switch ($action) {
             throw new \moodle_exception('invalidsesskey', 'error');
         }
 
+        if (empty($cmid) || $userrole !== 'Instructor') {
+            throw new \moodle_exception('nopermissions', 'error', '', 'refresh peermark assignments');
+        }
+
         $tiiassignment = $DB->get_record('plagiarism_turnitin_config', ['cm' => $cm->id, 'name' => 'turnitin_assignid']);
-        $pluginturnitin->refresh_peermark_assignments($cm, $tiiassignment->value);
+        if ($tiiassignment) {
+            $pluginturnitin->refresh_peermark_assignments($cm, $tiiassignment->value);
+        }
         break;
 
     case "peermarkmanager":

@@ -35,6 +35,7 @@ defined('MOODLE_INTERNAL') || die();
 define('PLAGIARISM_TURNITIN_MAX_FILE_UPLOAD_SIZE', 104857600);
 define('PLAGIARISM_TURNITIN_NUM_RECORDS_RETURN', 500);
 define('PLAGIARISM_TURNITIN_CRON_SUBMISSIONS_LIMIT', 100);
+define('PLAGIARISM_TURNITIN_RESUBMIT_EVENTS_LIMIT', 100);
 // A paper can be in the Turnitin inbox before readResultIdsForLineItem lists it.
 // Keep polling during this window instead of recording a permanent error 13.
 define('PLAGIARISM_TURNITIN_MISSING_SUBMISSION_GRACE', 86400);

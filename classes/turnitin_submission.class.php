@@ -54,14 +54,99 @@ class turnitin_submission {
         $this->id = $id;
         $this->data = $data;
         $this->submissiondata = $DB->get_record('plagiarism_turnitin_files', ['id' => $id]);
-        $this->cm = get_coursemodule_from_id('', $this->submissiondata->cm);
+        $this->cm = empty($this->submissiondata) ? false : get_coursemodule_from_id('', $this->submissiondata->cm);
+    }
+
+    /**
+     * Whether this submission is in a state that may be requeued for the cron.
+     *
+     * Only errored submissions are eligible, matching the only places resubmission is offered in the UI.
+     * Requeuing any other row is destructive: the cron may delete the existing Turnitin paper (and its
+     * GradeMark feedback) before recreating it, and rows an administrator marked 'deleted' would be revived.
+     *
+     * @return bool
+     */
+    public function can_be_requeued() {
+        return !empty($this->submissiondata) && !empty($this->cm)
+            && $this->submissiondata->statuscode === 'error';
+    }
+
+    /**
+     * Whether the current user may requeue this submission from the activity.
+     *
+     * @return bool
+     */
+    public function current_user_can_requeue() {
+        if (!$this->can_be_requeued()) {
+            return false;
+        }
+
+        if (is_siteadmin()) {
+            return true;
+        }
+
+        $moduleclass = "turnitin_".$this->cm->modname;
+        $moduleobject = new $moduleclass;
+
+        return $moduleobject->is_tutor(context_module::instance($this->cm->id));
+    }
+
+    /**
+     * Requeue a batch of errored submissions for a site administrator.
+     *
+     * At most PLAGIARISM_TURNITIN_RESUBMIT_EVENTS_LIMIT unique ids are processed per call so a single request
+     * cannot flood the cron or the Turnitin API. Any ids beyond the limit are left untouched and reported back
+     * as 'remaining' so the administrator can resubmit them in a further request.
+     *
+     * @param array $submissionids
+     * @return array success, errors (ids that could not be requeued), requeued (count) and remaining (count).
+     * @throws moodle_exception
+     */
+    public static function recreate_submission_events(array $submissionids) {
+        if (!is_siteadmin()) {
+            throw new \moodle_exception('accessdenied', 'admin');
+        }
+
+        $submissionids = array_values(array_unique(array_map('intval', $submissionids)));
+        $batch = array_slice($submissionids, 0, PLAGIARISM_TURNITIN_RESUBMIT_EVENTS_LIMIT);
+        $remaining = count($submissionids) - count($batch);
+
+        $errors = [];
+        foreach ($batch as $submissionid) {
+            $tiisubmission = new self($submissionid);
+            if (!$tiisubmission->recreate_submission_event()) {
+                $errors[] = $submissionid;
+            }
+        }
+        $requeued = count($batch) - count($errors);
+
+        $logstring = "Bulk resubmission: ".$requeued." submission(s) requeued, ".count($errors)." failed";
+        if ($remaining > 0) {
+            $logstring .= ", ".$remaining." not processed (limit ".PLAGIARISM_TURNITIN_RESUBMIT_EVENTS_LIMIT." per request)";
+        }
+        plagiarism_turnitin_activitylog($logstring.".", "PP_RESUBMIT_EVENTS");
+
+        return [
+            'success' => empty($errors),
+            'errors' => $errors,
+            'requeued' => $requeued,
+            'remaining' => $remaining,
+        ];
     }
 
     /**
      * Get all relevant submission data to requeue submission for the cron to process.
+     *
+     * Callers are responsible for checking the current user is permitted to requeue this submission.
+     *
+     * @return bool false if the submission is not eligible to be requeued.
      */
     public function recreate_submission_event() {
         global $DB;
+
+        if (!$this->can_be_requeued()) {
+            return false;
+        }
 
         // Create module object.
         $moduleclass = "turnitin_".$this->cm->modname;

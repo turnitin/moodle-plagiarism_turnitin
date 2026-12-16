@@ -14,11 +14,12 @@ define(['jquery',
             var that = this;
             $(document).off('click', '.pp_origreport_open').on('click', '.pp_origreport_open', function() {
                 var classList = $(this).attr('class').replace(/\s+/,' ').split(' ');
+                var canRefresh = String($(this).data('refresh')) === '1';
 
                 for (var i = 0; i < classList.length; i++) {
                     if (classList[i].indexOf('origreport_') !== -1 && classList[i] != 'pp_origreport_open') {
                         var classStr = classList[i].split("_");
-                        that.openDV("origreport", classStr[1], classStr[2]);
+                        that.openDV("origreport", classStr[1], classStr[2], canRefresh);
                     }
                 }
              });
@@ -28,18 +29,19 @@ define(['jquery',
             var that = this;
             $(document).off('click', '.pp_grademark_open').on('click', '.pp_grademark_open', function() {
                 var classList = $(this).attr('class').replace(/\s+/,' ').split(' ');
+                var canRefresh = String($(this).data('refresh')) === '1';
 
                 for (var i = 0; i < classList.length; i++) {
                     if (classList[i].indexOf('grademark_') !== -1 && classList[i] != 'pp_grademark_open') {
                         var classStr = classList[i].split("_");
-                        that.openDV("grademark", classStr[1], classStr[2]);
+                        that.openDV("grademark", classStr[1], classStr[2], canRefresh);
                     }
                 }
             });
         },
 
         // Open the DV in a new window in such a way as to not be blocked by popups.
-        openDV: function(dvtype, submissionid, coursemoduleid) {
+        openDV: function(dvtype, submissionid, coursemoduleid, canRefresh) {
           var that = this;
           var dvWindow = window.open('', 'turnitin_viewer');
 
@@ -67,19 +69,21 @@ define(['jquery',
                   dvWindow.document.forms[0].submit();
                   dvWindow.document.close();
 
-                  that.checkDVClosed(submissionid, coursemoduleid, dvWindow);
+                  that.checkDVClosed(submissionid, coursemoduleid, dvWindow, canRefresh);
               }
           });
         },
 
-        checkDVClosed: function(submissionid, coursemoduleid, dvWindow) {
+        checkDVClosed: function(submissionid, coursemoduleid, dvWindow, canRefresh) {
             var that = this;
 
             if (dvWindow.closed) {
-                that.refreshScores(submissionid, coursemoduleid);
+                if (canRefresh) {
+                    that.refreshScores(submissionid, coursemoduleid);
+                }
             } else {
                 setTimeout( function(){
-                    that.checkDVClosed(submissionid, coursemoduleid, dvWindow);
+                    that.checkDVClosed(submissionid, coursemoduleid, dvWindow, canRefresh);
                 }, 500);
             }
         },

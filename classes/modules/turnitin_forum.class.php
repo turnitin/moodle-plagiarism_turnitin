@@ -69,6 +69,15 @@ class turnitin_forum {
     }
 
     /**
+     * The capability required to grade submissions in this activity.
+     *
+     * @return string
+     */
+    public function get_grader_capability() {
+        return 'mod/forum:grade';
+    }
+
+    /**
      * Whether the user is enrolled on the course and has the capability to reply to posts
      *
      * @param context $context The context

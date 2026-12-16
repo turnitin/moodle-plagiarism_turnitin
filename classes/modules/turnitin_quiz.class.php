@@ -94,6 +94,15 @@ class turnitin_quiz {
     }
 
     /**
+     * The capability required to grade submissions in this activity.
+     *
+     * @return string
+     */
+    public function get_grader_capability() {
+        return 'mod/quiz:grade';
+    }
+
+    /**
      * Set the content of the quiz attempt
      *
      * @param array $linkarray The link array

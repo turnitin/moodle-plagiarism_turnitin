@@ -325,6 +325,16 @@ switch ($action) {
         break;
 
     case "test_connection":
+        // Purge caches if the request is not a POST
+        // or if any of the required parameters are in the GET array.
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+            throw new \moodle_exception('invalidrequest', 'error');
+        }
+        foreach (['sesskey', 'accountid', 'accountshared', 'url'] as $param) {
+            if (array_key_exists($param, $_GET)) {
+                throw new \moodle_exception('invalidrequest', 'error');
+            }
+        }
         if (!confirm_sesskey()) {
             throw new \moodle_exception('invalidsesskey', 'error');
         }

@@ -1599,6 +1599,21 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
     }
 
     /**
+     * The Turnitin role the current user launches the document viewer with in this activity.
+     *
+     * Uses the same tutor check that decides who is shown document viewer links, so the
+     * server-side launch check agrees with what the user can see.
+     *
+     * @param object $cm The course module.
+     * @return string 'Instructor' or 'Learner'.
+     */
+    public function get_dv_role($cm) {
+        $moduleclass = 'turnitin_'.$cm->modname;
+        $moduleobject = new $moduleclass();
+        return $moduleobject->is_tutor(context_module::instance($cm->id)) ? 'Instructor' : 'Learner';
+    }
+
+    /**
      * Check a document viewer launch is for a paper in this activity, and for Learners, their own paper.
      *
      * @param object $cm The course module.

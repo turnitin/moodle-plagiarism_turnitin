@@ -68,6 +68,7 @@ switch ($action) {
         $dvtype = optional_param('dvtype', 'default', PARAM_ALPHAEXT);
         require_sesskey();
 
+        $userrole = $pluginturnitin->get_dv_role($cm);
         if (!$pluginturnitin->can_launch_dv($cm, $submissionid, $USER->id, $userrole)) {
             throw new \moodle_exception('nopermissions', 'error', '', 'view submission');
         }

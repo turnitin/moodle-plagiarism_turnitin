@@ -186,6 +186,55 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
     }
 
     /**
+     * Save the site-wide default Turnitin settings submitted from the default settings form.
+     *
+     * @param array $plugindefaults The current site-wide default settings, keyed by name.
+     * @return void
+     * @throws moodle_exception If the sesskey is invalid or the request is not a POST.
+     */
+    public function save_default_settings(array $plugindefaults) {
+        global $DB;
+
+        require_sesskey();
+        if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+            throw new \moodle_exception('invalidrequest', 'error');
+        }
+
+        $settingsfields = [];
+        foreach ($this->get_settings_fields() as $field) {
+            $settingsfields[] = $field;
+            $settingsfields[] = $field . '_lock';
+        }
+        $settingsfields[] = 'plagiarism_locked_message';
+
+        foreach ($settingsfields as $field) {
+            $defaultfield = new stdClass();
+            $defaultfield->cm = null;
+            $defaultfield->name = $field;
+            if ($field == 'plagiarism_locked_message') {
+                $defaultfield->value = optional_param($field, '', PARAM_TEXT);
+            } else {
+                $defaultfield->value = optional_param($field, '', PARAM_ALPHANUMEXT);
+            }
+
+            if (isset($plugindefaults[$field])) {
+                $defaultfield->id = $DB->get_field('plagiarism_turnitin_config', 'id',
+                                            (['cm' => null, 'name' => $field]));
+                if (!$DB->update_record('plagiarism_turnitin_config', $defaultfield)) {
+                    plagiarism_turnitin_print_error('defaultupdateerror', 'plagiarism_turnitin', null,
+                        null, __FILE__, __LINE__);
+                }
+            } else {
+                $defaultfield->config_hash = $defaultfield->cm."_".$defaultfield->name;
+                if (!$DB->insert_record('plagiarism_turnitin_config', $defaultfield)) {
+                    plagiarism_turnitin_print_error('defaultinserterror', 'plagiarism_turnitin', null,
+                        null, __FILE__, __LINE__);
+                }
+            }
+        }
+    }
+
+    /**
      * Get a list of the file upload errors.
      *
      * @param int $offset Number of records to skip.

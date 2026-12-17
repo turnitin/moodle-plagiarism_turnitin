@@ -59,52 +59,22 @@ $plugindefaults = $plagiarismpluginturnitin->get_settings();
 if (!empty($action)) {
     switch ($action) {
         case "defaults":
-            $fields = $plagiarismpluginturnitin->get_settings_fields();
-
-            $settingsfields = [];
-            foreach ($fields as $field) {
-                array_push($settingsfields, $field);
-                array_push($settingsfields, $field . '_lock');
+            require_sesskey();
+            if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+                throw new \moodle_exception('invalidrequest', 'error');
             }
-            array_push($settingsfields, 'plagiarism_locked_message');
-
-            foreach ($settingsfields as $field) {
-                $defaultfield = new stdClass();
-                $defaultfield->cm = null;
-                $defaultfield->name = $field;
-                if ($field == 'plagiarism_locked_message') {
-                    $defaultfield->value = optional_param($field, '', PARAM_TEXT);
-                } else {
-                    $defaultfield->value = optional_param($field, '', PARAM_ALPHANUMEXT);
-                }
-
-                if (isset($plugindefaults[$field])) {
-                    $defaultfield->id = $DB->get_field('plagiarism_turnitin_config', 'id',
-                                                (['cm' => null, 'name' => $field]));
-                    if (!$DB->update_record('plagiarism_turnitin_config', $defaultfield)) {
-                        plagiarism_turnitin_print_error('defaultupdateerror', 'plagiarism_turnitin', null,
-                            null, __FILE__, __LINE__);
-                    }
-                } else {
-                    $defaultfield->config_hash = $defaultfield->cm."_".$defaultfield->name;
-                    if (!$DB->insert_record('plagiarism_turnitin_config', $defaultfield)) {
-                        plagiarism_turnitin_print_error('defaultinserterror', 'plagiarism_turnitin', null,
-                            null, __FILE__, __LINE__);
-                    }
-                }
-            }
+            $plagiarismpluginturnitin->save_default_settings($plugindefaults);
 
             $_SESSION['notice']['message'] = get_string('defaultupdated', 'plagiarism_turnitin');
             redirect(new moodle_url('/plagiarism/turnitin/settings.php', ['do' => 'defaults']));
             exit;
-            break;
 
         case "deletefile":
-            $id = optional_param('id', 0, PARAM_INT);
-            $DB->update_record('plagiarism_turnitin_files', ['id' => $id, 'statuscode' => "deleted"]);
+            require_sesskey();
+            $id = required_param('id', PARAM_INT);
+            turnitin_submission::delete_error_submission($id);
             redirect(new moodle_url('/plagiarism/turnitin/settings.php', ['do' => 'errors']));
             exit;
-            break;
     }
 }
 
@@ -222,41 +192,16 @@ switch ($do) {
     case "unlinkusers":
         $jsrequired = true;
 
-        $userids = (isset($_REQUEST['userids'])) ? $_REQUEST["userids"] : [];
-        $userids = clean_param_array($userids, PARAM_INT);
+        $userids = optional_param_array('userids', [], PARAM_INT);
 
-        // Relink users if form has been submitted.
-        if ((!is_null($relink) || !is_null($unlink)) && isset($userids) && count($userids) > 0) {
-            foreach ($userids as $tiiid) {
-                $tuser = $DB->get_record('plagiarism_turnitin_users', ['id' => $tiiid]);
-
-                if ($muser = $DB->get_record('user', ['id' => $tuser->userid])) {
-                    // Get the email address if the user has been deleted.
-                    if (empty($muser->email) || strpos($muser->email, '@') === false) {
-                        $split = explode('.', $muser->username);
-                        array_pop($split);
-                        $muser->email = join('.', $split);
-                    }
-
-                    // Unlink user from Turnitin.
-                    $user = new turnitin_user(
-                        $muser->id,
-                        $role = null,
-                        $enrol = null,
-                        $workflowcontext = null,
-                        $finduser = false
-                    );
-                    $user->unlink_user($tiiid);
-
-                    // Relink user.
-                    if (!is_null($relink)) {
-                        // The user object will create user in Turnitin.
-                        $user = new turnitin_user($muser->id);
-                    }
-
-                } else {
-                    $DB->delete_records('plagiarism_turnitin_users', ['id' => $tiiid]);
-                }
+        // Unlink or relink users if form has been submitted.
+        if (!is_null($relink) || !is_null($unlink)) {
+            require_sesskey();
+            if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+                throw new \moodle_exception('invalidrequest', 'error');
+            }
+            if (count($userids) > 0) {
+                turnitin_user::process_unlink_relink_users($userids, !is_null($relink));
             }
             redirect(new moodle_url('/plagiarism/turnitin/settings.php', ['do' => 'unlinkusers']));
             exit;

@@ -1599,6 +1599,40 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
     }
 
     /**
+     * The Turnitin role the current user launches the document viewer with in this activity.
+     *
+     * Uses the same tutor check that decides who is shown document viewer links, so the
+     * server-side launch check agrees with what the user can see.
+     *
+     * @param object $cm The course module.
+     * @return string 'Instructor' or 'Learner'.
+     */
+    public function get_dv_role($cm) {
+        $moduleclass = 'turnitin_'.$cm->modname;
+        $moduleobject = new $moduleclass();
+        return $moduleobject->is_tutor(context_module::instance($cm->id)) ? 'Instructor' : 'Learner';
+    }
+
+    /**
+     * Check a document viewer launch is for a paper in this activity, and for Learners, their own paper.
+     *
+     * @param object $cm The course module.
+     * @param int $submissionid The Turnitin submission id.
+     * @param int $userid The Moodle user id.
+     * @param string $userrole The Turnitin role, 'Instructor' or 'Learner'.
+     * @return bool
+     */
+    public function can_launch_dv($cm, $submissionid, $userid, $userrole) {
+        global $DB;
+
+        $conditions = ['externalid' => (string)$submissionid, 'cm' => $cm->id];
+        if ($userrole != 'Instructor') {
+            $conditions['userid'] = $userid;
+        }
+        return $DB->record_exists('plagiarism_turnitin_files', $conditions);
+    }
+
+    /**
      * Update a grade from Turnitin for a course grader or the submission owner.
      *
      * Graders get a full refresh. Owners who are not graders only refresh submission metadata.

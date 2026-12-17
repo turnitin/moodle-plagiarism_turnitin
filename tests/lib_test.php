@@ -386,6 +386,97 @@ final class lib_test extends \advanced_testcase {
     }
 
     /**
+     * The document viewer role follows the activity's tutor check in the module context.
+     */
+    public function test_get_dv_role(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $course = $this->getDataGenerator()->create_course();
+        $assign = $this->getDataGenerator()->create_module('assign', ['course' => $course->id]);
+        $forum = $this->getDataGenerator()->create_module('forum', ['course' => $course->id]);
+        $cm = get_coursemodule_from_instance('assign', $assign->id, 0, false, MUST_EXIST);
+        $forumcm = get_coursemodule_from_instance('forum', $forum->id, 0, false, MUST_EXIST);
+        $modulecontext = \context_module::instance($cm->id);
+        $teacherrole = $DB->get_record('role', ['shortname' => 'teacher'], '*', MUST_EXIST);
+
+        $teacher = $this->getDataGenerator()->create_and_enrol($course, 'teacher');
+        $editingteacher = $this->getDataGenerator()->create_and_enrol($course, 'editingteacher');
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $activityteacher = $this->getDataGenerator()->create_user();
+        role_assign($teacherrole->id, $activityteacher->id, $modulecontext->id);
+
+        $plugin = new \plagiarism_plugin_turnitin();
+
+        $this->setUser($teacher);
+        $this->assertEquals('Instructor', $plugin->get_dv_role($cm));
+        // Forums use plagiarism/turnitin:viewfullreport, which non-editing teachers lack by default.
+        $this->assertEquals('Learner', $plugin->get_dv_role($forumcm));
+
+        $this->setUser($editingteacher);
+        $this->assertEquals('Instructor', $plugin->get_dv_role($forumcm));
+
+        $this->setUser($student);
+        $this->assertEquals('Learner', $plugin->get_dv_role($cm));
+        $this->assertEquals('Learner', $plugin->get_dv_role($forumcm));
+
+        // A grader granted only on the activity is an Instructor for that activity.
+        $this->setUser($activityteacher);
+        $this->assertEquals('Instructor', $plugin->get_dv_role($cm));
+
+        // A course grader prohibited from grading this activity is a Learner for it.
+        assign_capability('mod/assign:grade', CAP_PROHIBIT, $teacherrole->id, $modulecontext->id, true);
+        accesslib_clear_all_caches_for_unit_testing();
+        $this->setUser($teacher);
+        $this->assertEquals('Learner', $plugin->get_dv_role($cm));
+    }
+
+    /**
+     * A document viewer launch is bound to a paper in the requested activity, and Learners to their own paper.
+     */
+    public function test_can_launch_dv(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $course = $this->getDataGenerator()->create_course();
+        $assign = $this->getDataGenerator()->create_module('assign', ['course' => $course->id]);
+        $otherassign = $this->getDataGenerator()->create_module('assign', ['course' => $course->id]);
+        $cm = get_coursemodule_from_instance('assign', $assign->id, 0, false, MUST_EXIST);
+        $othercm = get_coursemodule_from_instance('assign', $otherassign->id, 0, false, MUST_EXIST);
+        $owner = $this->getDataGenerator()->create_user();
+        $otherstudent = $this->getDataGenerator()->create_user();
+        $teacher = $this->getDataGenerator()->create_user();
+
+        $DB->insert_record('plagiarism_turnitin_files', (object)[
+            'cm' => $cm->id,
+            'userid' => $owner->id,
+            'identifier' => 'paper',
+            'externalid' => '34567',
+        ]);
+        $DB->insert_record('plagiarism_turnitin_files', (object)[
+            'cm' => $othercm->id,
+            'userid' => $owner->id,
+            'identifier' => 'otherpaper',
+            'externalid' => '45678',
+        ]);
+
+        $plugin = new \plagiarism_plugin_turnitin();
+
+        // Learners may only launch their own paper in the requested activity.
+        $this->assertTrue($plugin->can_launch_dv($cm, 34567, $owner->id, 'Learner'));
+        $this->assertFalse($plugin->can_launch_dv($cm, 34567, $otherstudent->id, 'Learner'));
+        $this->assertFalse($plugin->can_launch_dv($cm, 45678, $owner->id, 'Learner'));
+
+        // Instructors may launch any paper, but only in the requested activity.
+        $this->assertTrue($plugin->can_launch_dv($cm, 34567, $teacher->id, 'Instructor'));
+        $this->assertFalse($plugin->can_launch_dv($cm, 45678, $teacher->id, 'Instructor'));
+
+        // An unknown paper is always rejected.
+        $this->assertFalse($plugin->can_launch_dv($cm, 99999, $owner->id, 'Learner'));
+        $this->assertFalse($plugin->can_launch_dv($cm, 99999, $teacher->id, 'Instructor'));
+    }
+
+    /**
      * Test that the plugin is configured correctly.
      *
      * @return void

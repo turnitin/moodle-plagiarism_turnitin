@@ -166,87 +166,118 @@ switch ($action) {
         break;
 
     case "peermarkmanager":
+        require_sesskey();
 
-        if ($userrole == 'Instructor') {
-            $plagiarismpluginturnitin = new plagiarism_plugin_turnitin();
-            $coursedata = $plagiarismpluginturnitin->get_course_data($cm->id, $cm->course);
-
-            $tiiassignment = $DB->get_record('plagiarism_turnitin_config', ['cm' => $cm->id, 'name' => 'turnitin_assignid']);
-
-            if ($tiiassignment) {
-                $tiiassignmentid = $tiiassignment->value;
-            } else {
-                // Create the module as an assignment in Turnitin.
-                $tiiassignment = $pluginturnitin->sync_tii_assignment($cm, $coursedata->turnitin_cid);
-                $tiiassignmentid = $tiiassignment['tiiassignmentid'];
-            }
-
-            $user = new turnitin_user($USER->id, "Instructor");
-            $user->join_user_to_class($coursedata->turnitin_cid);
-
-            echo html_writer::tag(
-                'div',
-                turnitin_view::output_lti_form_launch('peermark_manager', 'Instructor', $tiiassignmentid),
-                [
-                    'class' => 'launch_form',
-                    'style' => 'display:none;',
-                ]
-            );
-
-            echo html_writer::script("<!--
-                                    window.document.forms[0].submit();
-                                    //-->");
+        if (empty($cmid)) {
+            throw new \moodle_exception('invalidcoursemodule', 'error');
         }
+        if ($userrole !== 'Instructor') {
+            throw new \moodle_exception('nopermissions', 'error', '', 'launch peermark manager');
+        }
+        if (!$pluginturnitin->is_lti_launch_enabled($cm, 'peermark_manager')) {
+            throw new \moodle_exception('nopermissions', 'error', '', 'launch peermark manager');
+        }
+
+        $coursedata = $pluginturnitin->get_course_data($cm->id, $cm->course);
+
+        $tiiassignment = $DB->get_record('plagiarism_turnitin_config', ['cm' => $cm->id, 'name' => 'turnitin_assignid']);
+
+        if ($tiiassignment) {
+            $tiiassignmentid = $tiiassignment->value;
+        } else {
+            // Create the module as an assignment in Turnitin.
+            $tiiassignment = $pluginturnitin->sync_tii_assignment($cm, $coursedata->turnitin_cid);
+            $tiiassignmentid = $tiiassignment['tiiassignmentid'];
+        }
+
+        $user = new turnitin_user($USER->id, "Instructor");
+        $user->join_user_to_class($coursedata->turnitin_cid);
+
+        echo html_writer::tag(
+            'div',
+            turnitin_view::output_lti_form_launch('peermark_manager', 'Instructor', $tiiassignmentid),
+            [
+                'class' => 'launch_form',
+                'style' => 'display:none;',
+            ]
+        );
+
+        echo html_writer::script("<!--
+                                window.document.forms[0].submit();
+                                //-->");
         break;
 
     case "rubricview":
-        if (is_enrolled($context)) {
-            $tiiassignment = $DB->get_record('plagiarism_turnitin_config', [ 'cm' => $cm->id, 'name' => 'turnitin_assignid' ]);
+        require_sesskey();
 
-            $user = new turnitin_user($USER->id, "Learner");
-            $coursedata = turnitin_assignment::get_course_data($cm->course);
-            $user->join_user_to_class($coursedata->turnitin_cid);
-
-            echo html_writer::tag(
-                'div',
-                turnitin_view::output_lti_form_launch('rubric_view', 'Learner', $tiiassignment->value),
-                [
-                    'class' => 'launch_form',
-                    'style' => 'display:none;',
-                ]
-            );
-
-            echo html_writer::script("<!--
-                                    window.document.forms[0].submit();
-                                    //-->");
+        if (empty($cmid)) {
+            throw new \moodle_exception('invalidcoursemodule', 'error');
         }
+        if (!is_enrolled($context)) {
+            throw new \moodle_exception('nopermissions', 'error', '', 'view rubric');
+        }
+        if (!$pluginturnitin->is_lti_launch_enabled($cm, 'rubric_view')) {
+            throw new \moodle_exception('nopermissions', 'error', '', 'view rubric');
+        }
+
+        $tiiassignment = $DB->get_record('plagiarism_turnitin_config',
+            ['cm' => $cm->id, 'name' => 'turnitin_assignid'], '*', MUST_EXIST);
+
+        $user = new turnitin_user($USER->id, "Learner");
+        $coursedata = turnitin_assignment::get_course_data($cm->course);
+        $user->join_user_to_class($coursedata->turnitin_cid);
+
+        echo html_writer::tag(
+            'div',
+            turnitin_view::output_lti_form_launch('rubric_view', 'Learner', $tiiassignment->value),
+            [
+                'class' => 'launch_form',
+                'style' => 'display:none;',
+            ]
+        );
+
+        echo html_writer::script("<!--
+                                window.document.forms[0].submit();
+                                //-->");
         break;
 
     case "peermarkreviews":
+        require_sesskey();
+
+        if (empty($cmid)) {
+            throw new \moodle_exception('invalidcoursemodule', 'error');
+        }
+
         $replypost = 'mod/'.$cm->modname.':replypost';
         $submit = 'mod/'.$cm->modname.':submit';
         $isstudent = ($cm->modname == "forum") ? has_capability($replypost, $context) : has_capability($submit, $context);
 
-        if ($userrole == 'Instructor' || $isstudent) {
-            $tiiassignment = $DB->get_record('plagiarism_turnitin_config', ['cm' => $cm->id, 'name' => 'turnitin_assignid']);
-
-            $user = new turnitin_user($USER->id, $userrole);
-            $coursedata = turnitin_assignment::get_course_data($cm->course);
-            $user->join_user_to_class($coursedata->turnitin_cid);
-
-            echo html_writer::tag(
-                'div',
-                turnitin_view::output_lti_form_launch('peermark_reviews', $userrole, $tiiassignment->value),
-                [
-                    'class' => 'launch_form',
-                    'style' => 'display:none;',
-                ]
-            );
-
-            echo html_writer::script("<!--
-                                    window.document.forms[0].submit();
-                                    //-->");
+        if ($userrole !== 'Instructor' && !$isstudent) {
+            throw new \moodle_exception('nopermissions', 'error', '', 'launch peermark reviews');
         }
+        if (!$pluginturnitin->is_lti_launch_enabled($cm, 'peermark_reviews')) {
+            throw new \moodle_exception('nopermissions', 'error', '', 'launch peermark reviews');
+        }
+
+        $tiiassignment = $DB->get_record('plagiarism_turnitin_config',
+            ['cm' => $cm->id, 'name' => 'turnitin_assignid'], '*', MUST_EXIST);
+
+        $user = new turnitin_user($USER->id, $userrole);
+        $coursedata = turnitin_assignment::get_course_data($cm->course);
+        $user->join_user_to_class($coursedata->turnitin_cid);
+
+        echo html_writer::tag(
+            'div',
+            turnitin_view::output_lti_form_launch('peermark_reviews', $userrole, $tiiassignment->value),
+            [
+                'class' => 'launch_form',
+                'style' => 'display:none;',
+            ]
+        );
+
+        echo html_writer::script("<!--
+                                window.document.forms[0].submit();
+                                //-->");
         break;
 
     case "actionuseragreement":

@@ -1682,6 +1682,38 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
     }
 
     /**
+     * Check whether a Turnitin LTI tool launch is enabled for a course module.
+     *
+     * Mirrors the conditions used to show the launch links in the UI.
+     *
+     * @param object $cm The course module.
+     * @param string $tool One of 'peermark_manager', 'peermark_reviews', 'rubric_view'.
+     * @return bool
+     */
+    public function is_lti_launch_enabled($cm, $tool) {
+        $config = self::plagiarism_turnitin_admin_config();
+        $settings = $this->get_settings($cm->id);
+
+        if (empty($settings['use_turnitin'])) {
+            return false;
+        }
+
+        switch ($tool) {
+            case 'peermark_manager':
+                return !empty($config->plagiarism_turnitin_enablepeermark);
+            case 'peermark_reviews':
+                return !empty($config->plagiarism_turnitin_enablepeermark)
+                    && !empty($settings['turnitin_assignid']);
+            case 'rubric_view':
+                return !empty($config->plagiarism_turnitin_usegrademark)
+                    && !empty($settings['plagiarism_rubric'])
+                    && !empty($settings['turnitin_assignid']);
+            default:
+                return false;
+        }
+    }
+
+    /**
      * Update a grade from Turnitin for a course grader or the submission owner.
      *
      * Graders get a full refresh. Owners who are not graders only refresh submission metadata.

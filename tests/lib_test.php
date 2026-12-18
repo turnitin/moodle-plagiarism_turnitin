@@ -477,6 +477,92 @@ final class lib_test extends \advanced_testcase {
     }
 
     /**
+     * Test that LTI tool launches are only enabled when the UI would show the launch link.
+     *
+     * @covers \plagiarism_plugin_turnitin::is_lti_launch_enabled
+     * @return void
+     */
+    public function test_is_lti_launch_enabled(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $course = $this->getDataGenerator()->create_course();
+        $assign = $this->getDataGenerator()->create_module('assign', ['course' => $course->id]);
+        $cm = get_coursemodule_from_instance('assign', $assign->id, 0, false, MUST_EXIST);
+        $plugin = new \plagiarism_plugin_turnitin();
+        $tools = ['peermark_manager', 'peermark_reviews', 'rubric_view'];
+
+        $setcmconfig = function($name, $value, $cmid) use ($DB) {
+            $DB->delete_records('plagiarism_turnitin_config', ['cm' => $cmid, 'name' => $name]);
+            $DB->insert_record('plagiarism_turnitin_config', (object)[
+                'cm' => $cmid,
+                'name' => $name,
+                'value' => $value,
+                'config_hash' => $cmid . '_' . $name,
+            ]);
+        };
+
+        set_config('plagiarism_turnitin_enablepeermark', 1, 'plagiarism_turnitin');
+        set_config('plagiarism_turnitin_usegrademark', 1, 'plagiarism_turnitin');
+
+        // Turnitin not set on the module.
+        foreach ($tools as $tool) {
+            $this->assertFalse($plugin->is_lti_launch_enabled($cm, $tool));
+        }
+
+        // Turnitin disabled on the module.
+        $setcmconfig('use_turnitin', '0', $cm->id);
+        foreach ($tools as $tool) {
+            $this->assertFalse($plugin->is_lti_launch_enabled($cm, $tool));
+        }
+
+        $setcmconfig('use_turnitin', '1', $cm->id);
+
+        // PeerMark disabled site-wide.
+        set_config('plagiarism_turnitin_enablepeermark', 0, 'plagiarism_turnitin');
+        $this->assertFalse($plugin->is_lti_launch_enabled($cm, 'peermark_manager'));
+        $this->assertFalse($plugin->is_lti_launch_enabled($cm, 'peermark_reviews'));
+
+        // PeerMark enabled, no Turnitin assignment yet.
+        set_config('plagiarism_turnitin_enablepeermark', 1, 'plagiarism_turnitin');
+        $this->assertTrue($plugin->is_lti_launch_enabled($cm, 'peermark_manager'));
+        $this->assertFalse($plugin->is_lti_launch_enabled($cm, 'peermark_reviews'));
+
+        // GradeMark disabled site-wide.
+        set_config('plagiarism_turnitin_usegrademark', 0, 'plagiarism_turnitin');
+        $setcmconfig('plagiarism_rubric', '123', $cm->id);
+        $setcmconfig('turnitin_assignid', '456', $cm->id);
+        $this->assertFalse($plugin->is_lti_launch_enabled($cm, 'rubric_view'));
+
+        // PeerMark enabled with a Turnitin assignment.
+        $this->assertTrue($plugin->is_lti_launch_enabled($cm, 'peermark_manager'));
+        $this->assertTrue($plugin->is_lti_launch_enabled($cm, 'peermark_reviews'));
+
+        // GradeMark enabled, rubric and assignment set.
+        set_config('plagiarism_turnitin_usegrademark', 1, 'plagiarism_turnitin');
+        $this->assertTrue($plugin->is_lti_launch_enabled($cm, 'rubric_view'));
+
+        // No rubric attached.
+        $DB->delete_records('plagiarism_turnitin_config', ['cm' => $cm->id, 'name' => 'plagiarism_rubric']);
+        $this->assertFalse($plugin->is_lti_launch_enabled($cm, 'rubric_view'));
+
+        // Rubric attached but no Turnitin assignment.
+        $setcmconfig('plagiarism_rubric', '123', $cm->id);
+        $DB->delete_records('plagiarism_turnitin_config', ['cm' => $cm->id, 'name' => 'turnitin_assignid']);
+        $this->assertFalse($plugin->is_lti_launch_enabled($cm, 'rubric_view'));
+
+        // Unknown tool.
+        $this->assertFalse($plugin->is_lti_launch_enabled($cm, 'unknown_tool'));
+
+        // Site-wide locked use_turnitin overrides the module value.
+        $setcmconfig('use_turnitin', '0', $cm->id);
+        $this->assertFalse($plugin->is_lti_launch_enabled($cm, 'peermark_manager'));
+        $setcmconfig('use_turnitin', '1', null);
+        $setcmconfig('use_turnitin_lock', '1', null);
+        $this->assertTrue($plugin->is_lti_launch_enabled($cm, 'peermark_manager'));
+    }
+
+    /**
      * Test that the plugin is configured correctly.
      *
      * @return void

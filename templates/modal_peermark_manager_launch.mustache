@@ -4,6 +4,6 @@
     {{/title}}
     {{$body}}
         <!-- Modal content -->
-        <iframe frameborder="0" src="{{wwwroot}}/plagiarism/turnitin/ajax.php?cmid={{cmid}}&action=peermarkmanager&view_context=box" id="peermark_manager_launch" class="peermark_manager iframe-ltilaunch"></iframe>
+        <iframe frameborder="0" src="{{wwwroot}}/plagiarism/turnitin/ajax.php?cmid={{cmid}}&action=peermarkmanager&view_context=box&sesskey={{sesskey}}" id="peermark_manager_launch" class="peermark_manager iframe-ltilaunch"></iframe>
     {{/body}}
 {{/ core/modal }}

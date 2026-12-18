@@ -106,14 +106,44 @@ class turnitin_submission {
 
         require_sesskey();
 
-        if ($id <= 0 || !$DB->record_exists('plagiarism_turnitin_files', ['id' => $id, 'statuscode' => 'error'])) {
+        $conditions = ['id' => $id, 'statuscode' => 'error'];
+        $row = ($id > 0) ? $DB->get_record('plagiarism_turnitin_files', $conditions, 'id, cm, userid, statuscode') : false;
+        if (!$row) {
             return false;
         }
 
-        return $DB->set_field('plagiarism_turnitin_files', 'statuscode', 'deleted', [
+        $deleted = $DB->set_field('plagiarism_turnitin_files', 'statuscode', 'deleted', [
             'id' => $id,
             'statuscode' => 'error',
         ]);
+
+        if ($deleted) {
+            $cm = get_coursemodule_from_id('', $row->cm);
+            $context = $cm ? context_module::instance($cm->id) : context_system::instance();
+            \plagiarism_turnitin\event\error_submission_deleted::create([
+                'objectid' => $row->id,
+                'context' => $context,
+                'relateduserid' => $row->userid,
+                'other' => ['cm' => $row->cm, 'oldstatuscode' => $row->statuscode],
+            ])->trigger();
+        }
+
+        return $deleted;
+    }
+
+    /**
+     * Record that this submission was requeued.
+     *
+     * @param bool $bulk Whether this was part of a bulk resubmission.
+     * @return void
+     */
+    public function log_requeued(bool $bulk): void {
+        \plagiarism_turnitin\event\submission_requeued::create([
+            'objectid' => $this->id,
+            'context' => context_module::instance($this->cm->id),
+            'relateduserid' => $this->submissiondata->userid,
+            'other' => ['cm' => $this->cm->id, 'bulk' => $bulk],
+        ])->trigger();
     }
 
     /**
@@ -139,7 +169,9 @@ class turnitin_submission {
         $errors = [];
         foreach ($batch as $submissionid) {
             $tiisubmission = new self($submissionid);
-            if (!$tiisubmission->recreate_submission_event()) {
+            if ($tiisubmission->recreate_submission_event()) {
+                $tiisubmission->log_requeued(true);
+            } else {
                 $errors[] = $submissionid;
             }
         }

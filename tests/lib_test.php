@@ -31,6 +31,8 @@ require_once($CFG->dirroot . '/plagiarism/turnitin/lib.php');
 require_once($CFG->dirroot . '/mod/assign/externallib.php');
 
 use PHPUnit\Framework\Attributes\CoversFunction;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 
 /**
  * Tests for API comms class
@@ -41,6 +43,7 @@ use PHPUnit\Framework\Attributes\CoversFunction;
 #[CoversFunction('plagiarism_turnitin\plagiarism_plugin_turnitin::check_group_submission')]
 #[CoversFunction('plagiarism_turnitin\plagiarism_plugin_turnitin::plagiarism_get_report_gen_speed_params')]
 #[CoversFunction('plagiarism_turnitin\plagiarism_plugin_turnitin::plagiarism_set_config')]
+#[CoversFunction('plagiarism_turnitin\plagiarism_plugin_turnitin::set_config_logged')]
 #[CoversFunction('plagiarism_turnitin\plagiarism_plugin_turnitin::is_lti_launch_enabled')]
 #[CoversFunction('plagiarism_turnitin\plagiarism_plugin_turnitin::get_rubric_select_options')]
 final class lib_test extends \advanced_testcase {
@@ -476,6 +479,17 @@ final class lib_test extends \advanced_testcase {
         // An unknown paper is always rejected.
         $this->assertFalse($plugin->can_launch_dv($cm, 99999, $owner->id, 'Learner'));
         $this->assertFalse($plugin->can_launch_dv($cm, 99999, $teacher->id, 'Instructor'));
+    }
+
+    /**
+     * Activity log lines identify the acting user and, outside CLI, the request IP.
+     */
+    public function test_activitylog_actor(): void {
+        $this->resetAfterTest();
+        $user = $this->getDataGenerator()->create_user();
+        $this->setUser($user);
+
+        $this->assertSame('[User ID: '.$user->id.', IP: n/a (CLI)]', plagiarism_turnitin_activitylog_actor());
     }
 
     /**
@@ -939,5 +953,178 @@ final class lib_test extends \advanced_testcase {
         $this->assertEquals('1', $defaults['use_turnitin_lock']);
         $this->assertEquals('Locked by admin', $defaults['plagiarism_locked_message']);
         $this->assertEquals(1, $DB->count_records('plagiarism_turnitin_config', ['cm' => null, 'name' => 'use_turnitin']));
+    }
+
+    /**
+     * Changing a default setting triggers exactly one default_setting_updated event with old and new values.
+     */
+    public function test_save_default_settings_triggers_event_per_changed_field(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $plugin = $this->seed_default_settings();
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+        $_POST = ['sesskey' => sesskey()];
+
+        // First save inserts every field with an empty value; only use_turnitin ('0' => '') changes.
+        $sink = $this->redirectEvents();
+        $plugin->save_default_settings($plugin->get_settings());
+        $events = $sink->get_events();
+        $sink->close();
+        $this->assertCount(1, $events);
+        $this->assertEquals('use_turnitin', $events[0]->other['name']);
+
+        $_POST = ['sesskey' => sesskey(), 'use_turnitin' => '1'];
+        $sink = $this->redirectEvents();
+        $plugin->save_default_settings($plugin->get_settings());
+        $events = $sink->get_events();
+        $sink->close();
+
+        $this->assertCount(1, $events);
+        $event = $events[0];
+        $this->assertInstanceOf(\plagiarism_turnitin\event\default_setting_updated::class, $event);
+        $configid = $DB->get_field('plagiarism_turnitin_config', 'id', ['cm' => null, 'name' => 'use_turnitin']);
+        $this->assertEquals($configid, $event->objectid);
+        $this->assertEquals(get_admin()->id, $event->userid);
+        $this->assertEquals(\context_system::instance(), $event->get_context());
+        $this->assertSame(['name' => 'use_turnitin', 'oldvalue' => '', 'value' => '1'], $event->other);
+
+        // Re-saving the same values triggers nothing.
+        $sink = $this->redirectEvents();
+        $plugin->save_default_settings($plugin->get_settings());
+        $this->assertCount(0, $sink->get_events());
+        $sink->close();
+    }
+
+    /**
+     * Default changes are written to the diagnostic activity log with actor, values and timestamp.
+     */
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function test_save_default_settings_writes_activity_log(): void {
+        global $CFG, $USER;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        set_config('plagiarism_turnitin_enablediagnostic', 1, 'plagiarism_turnitin');
+        $originaltempdir = $CFG->tempdir;
+        $CFG->tempdir = make_request_directory();
+        $oldpost = $_POST;
+        $oldmethod = $_SERVER['REQUEST_METHOD'] ?? null;
+
+        try {
+            $plugin = $this->seed_default_settings();
+            $_SERVER['REQUEST_METHOD'] = 'POST';
+            $_POST = [
+                'sesskey' => sesskey(),
+                'use_turnitin' => '1',
+                'plagiarism_locked_message' => 'Contact "support"',
+            ];
+            $plugin->save_default_settings($plugin->get_settings());
+
+            $logfile = $CFG->tempdir.'/plagiarism_turnitin/logs/activitylog_'.gmdate('Y-m-d').'.txt';
+            $this->assertFileExists($logfile);
+            $lines = file($logfile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+            $this->assertCount(2, $lines);
+            $prefix = '/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [+-]\d{4} '.
+                '\(DEFAULT_SETTING_UPDATED\) \[User ID: '.$USER->id.', IP: n\/a \(CLI\)\] - '.
+                'Default setting changed by Moodle user ID '.$USER->id.': /';
+            $this->assertMatchesRegularExpression($prefix, $lines[0]);
+            $this->assertStringContainsString('use_turnitin from "0" to "1".', $lines[0]);
+            $this->assertMatchesRegularExpression($prefix, $lines[1]);
+            $this->assertStringContainsString('plagiarism_locked_message from null to "Contact \\"support\\"".', $lines[1]);
+
+            $plugin->save_default_settings($plugin->get_settings());
+            $this->assertSame($lines, file($logfile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES));
+        } finally {
+            $CFG->tempdir = $originaltempdir;
+            $_POST = $oldpost;
+            if ($oldmethod === null) {
+                unset($_SERVER['REQUEST_METHOD']);
+            } else {
+                $_SERVER['REQUEST_METHOD'] = $oldmethod;
+            }
+        }
+    }
+
+    /**
+     * Changing a plugin config value writes one config_log row attributed to the current user.
+     */
+    public function test_set_config_logged_writes_config_log(): void {
+        global $DB, $USER;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        set_config('plagiarism_turnitin_accountid', '1001', 'plagiarism_turnitin');
+
+        $sink = $this->redirectEvents();
+        \plagiarism_plugin_turnitin::set_config_logged('plagiarism_turnitin_accountid', '2002');
+        $events = $sink->get_events();
+        $sink->close();
+
+        $logs = $DB->get_records('config_log', ['plugin' => 'plagiarism_turnitin', 'name' => 'plagiarism_turnitin_accountid']);
+        $this->assertCount(1, $logs);
+        $log = reset($logs);
+        $this->assertEquals('1001', $log->oldvalue);
+        $this->assertEquals('2002', $log->value);
+        $this->assertEquals($USER->id, $log->userid);
+        $this->assertEquals('2002', get_config('plagiarism_turnitin', 'plagiarism_turnitin_accountid'));
+        $this->assertCount(1, $events);
+        $this->assertInstanceOf(\core\event\config_log_created::class, $events[0]);
+
+        // Unchanged value: no row.
+        \plagiarism_plugin_turnitin::set_config_logged('plagiarism_turnitin_accountid', '2002');
+        $conditions = ['plugin' => 'plagiarism_turnitin', 'name' => 'plagiarism_turnitin_accountid'];
+        $this->assertEquals(1, $DB->count_records('config_log', $conditions));
+    }
+
+    /**
+     * Secrets are masked in config_log and never appear in any log or event.
+     */
+    public function test_set_config_logged_masks_secrets(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        unset_config('plagiarism_turnitin_secretkey', 'plagiarism_turnitin');
+
+        $sink = $this->redirectEvents();
+        $data = (object)['plagiarism_turnitin_secretkey' => 'FirstSecret123', 'plagiarism_turnitin_pseudosalt' => 'SaltySalt'];
+        \plagiarism_plugin_turnitin::plagiarism_set_config($data, 'plagiarism_turnitin_secretkey');
+        \plagiarism_plugin_turnitin::plagiarism_set_config($data, 'plagiarism_turnitin_pseudosalt');
+        $data->plagiarism_turnitin_secretkey = 'SecondSecret456';
+        \plagiarism_plugin_turnitin::plagiarism_set_config($data, 'plagiarism_turnitin_secretkey');
+        $events = $sink->get_events();
+        $sink->close();
+
+        $this->assertEquals('SecondSecret456', get_config('plagiarism_turnitin', 'plagiarism_turnitin_secretkey'));
+        $logs = array_values($DB->get_records('config_log', ['plugin' => 'plagiarism_turnitin'], 'id ASC'));
+        $this->assertCount(3, $logs);
+        $this->assertNull($logs[0]->oldvalue);
+        $this->assertEquals('********', $logs[0]->value);
+        $this->assertNull($logs[1]->oldvalue);
+        $this->assertEquals('********', $logs[1]->value);
+        $this->assertEquals('********', $logs[2]->oldvalue);
+        $this->assertEquals('********', $logs[2]->value);
+        $this->assertCount(3, $events);
+
+        $serialised = json_encode($logs) . json_encode(array_map(fn($e) => $e->get_data(), $events));
+        foreach (['FirstSecret123', 'SecondSecret456', 'SaltySalt'] as $secret) {
+            $this->assertStringNotContainsString($secret, $serialised);
+        }
+    }
+
+    /**
+     * The default_setting_updated event requires the setting name and values.
+     */
+    public function test_default_setting_updated_event_validates_required_data(): void {
+        $this->resetAfterTest();
+        $this->expectException(\coding_exception::class);
+        \plagiarism_turnitin\event\default_setting_updated::create([
+            'objectid' => 1,
+            'context' => \context_system::instance(),
+            'other' => ['name' => 'use_turnitin', 'value' => '1'],
+        ]);
     }
 }

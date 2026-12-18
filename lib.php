@@ -96,6 +96,9 @@ require_once($CFG->dirroot.'/plagiarism/turnitin/classes/modules/turnitin_course
  */
 class plagiarism_plugin_turnitin extends plagiarism_plugin {
 
+    /** Config names whose values must never appear in logs. */
+    const SENSITIVE_CONFIG = ['plagiarism_turnitin_secretkey', 'plagiarism_turnitin_pseudosalt'];
+
     /**
      * @var bool Static variable to load the function from js files by using js_call_amd only once.
      */
@@ -193,7 +196,7 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
      * @throws moodle_exception If the sesskey is invalid or the request is not a POST.
      */
     public function save_default_settings(array $plugindefaults) {
-        global $DB;
+        global $DB, $USER;
 
         require_sesskey();
         if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
@@ -217,6 +220,7 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
                 $defaultfield->value = optional_param($field, '', PARAM_ALPHANUMEXT);
             }
 
+            $oldvalue = $plugindefaults[$field] ?? null;
             if (isset($plugindefaults[$field])) {
                 $defaultfield->id = $DB->get_field('plagiarism_turnitin_config', 'id',
                                             (['cm' => null, 'name' => $field]));
@@ -226,10 +230,29 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
                 }
             } else {
                 $defaultfield->config_hash = $defaultfield->cm."_".$defaultfield->name;
-                if (!$DB->insert_record('plagiarism_turnitin_config', $defaultfield)) {
+                if (!$defaultfield->id = $DB->insert_record('plagiarism_turnitin_config', $defaultfield)) {
                     plagiarism_turnitin_print_error('defaultinserterror', 'plagiarism_turnitin', null,
                         null, __FILE__, __LINE__);
                 }
+            }
+
+            if ((string)$oldvalue !== (string)$defaultfield->value) {
+                \plagiarism_turnitin\event\default_setting_updated::create([
+                    'objectid' => $defaultfield->id,
+                    'context' => context_system::instance(),
+                    'other' => [
+                        'name' => $field,
+                        'oldvalue' => $oldvalue,
+                        'value' => $defaultfield->value,
+                    ],
+                ])->trigger();
+                plagiarism_turnitin_activitylog(
+                    'Default setting changed by Moodle user ID '.$USER->id.': '.$field.
+                    ' from '.json_encode($oldvalue, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_HEX_TAG).
+                    ' to '.json_encode($defaultfield->value,
+                        JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_HEX_TAG).'.',
+                    'DEFAULT_SETTING_UPDATED'
+                );
             }
         }
     }
@@ -3662,8 +3685,35 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
         }
 
         if (isset($data->$property)) {
-            set_config($field, $data->$property, 'plagiarism_turnitin');
+            self::set_config_logged($field, $data->$property);
         }
+    }
+
+    /**
+     * Set a plagiarism_turnitin config value and record the change in config_log.
+     *
+     * Nothing is written or logged when the value is unchanged. Sensitive values are masked in the log.
+     *
+     * @param string $name The config name.
+     * @param mixed $value The new value.
+     * @return void
+     */
+    public static function set_config_logged(string $name, $value): void {
+        $oldvalue = get_config('plagiarism_turnitin', $name);
+        $oldvalue = ($oldvalue === false) ? null : (string)$oldvalue;
+        $value = (string)$value;
+        if ($oldvalue === $value) {
+            return;
+        }
+        set_config($name, $value, 'plagiarism_turnitin');
+
+        $logold = $oldvalue;
+        $lognew = $value;
+        if (in_array($name, self::SENSITIVE_CONFIG, true)) {
+            $logold = ($oldvalue !== null && $oldvalue !== '') ? '********' : $oldvalue;
+            $lognew = ($value !== '') ? '********' : $value;
+        }
+        add_to_config_log($name, $logold, $lognew, 'plagiarism_turnitin');
     }
 }
 
@@ -4280,8 +4330,25 @@ function plagiarism_turnitin_activitylog($string, $activity) {
         // Write to log file.
         $filepath = $dirpath."/".$prefix.gmdate('Y-m-d', time()).".txt";
         $file = fopen($filepath, 'a');
-        $output = date('Y-m-d H:i:s O')." (".$activity.")"." - ".$string."\r\n";
+        $output = date('Y-m-d H:i:s O')." (".$activity.") ".plagiarism_turnitin_activitylog_actor()." - ".$string."\r\n";
         fwrite($file, $output);
         fclose($file);
     }
+}
+
+/**
+ * Describe who triggered an activity log entry: the acting Moodle user ID and, for web requests, their IP address.
+ *
+ * @return string e.g. "[User ID: 5, IP: 203.0.113.7]" or "[User ID: 2, IP: n/a (CLI)]"
+ */
+function plagiarism_turnitin_activitylog_actor() {
+    global $USER;
+
+    $userid = (int)($USER->id ?? 0);
+    if (defined('CLI_SCRIPT') && CLI_SCRIPT) {
+        $ip = 'n/a (CLI)';
+    } else {
+        $ip = getremoteaddr(null) ?? 'unknown';
+    }
+    return '[User ID: '.$userid.', IP: '.$ip.']';
 }

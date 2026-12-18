@@ -326,6 +326,7 @@ switch ($action) {
         }
 
         if ($tiisubmission->recreate_submission_event()) {
+            $tiisubmission->log_requeued(false);
             $return = ['success' => true];
         }
         break;

@@ -1682,6 +1682,98 @@ class plagiarism_plugin_turnitin extends plagiarism_plugin {
     }
 
     /**
+     * Check whether a Turnitin LTI tool launch is enabled for a course module.
+     *
+     * Mirrors the conditions used to show the launch links in the UI.
+     *
+     * @param object $cm The course module.
+     * @param string $tool One of 'peermark_manager', 'peermark_reviews', 'rubric_view'.
+     * @return bool
+     */
+    public function is_lti_launch_enabled($cm, $tool) {
+        $config = self::plagiarism_turnitin_admin_config();
+        $settings = $this->get_settings($cm->id);
+
+        if (empty($settings['use_turnitin'])) {
+            return false;
+        }
+
+        switch ($tool) {
+            case 'peermark_manager':
+                return !empty($config->plagiarism_turnitin_enablepeermark);
+            case 'peermark_reviews':
+                return !empty($config->plagiarism_turnitin_enablepeermark)
+                    && !empty($settings['turnitin_assignid']);
+            case 'rubric_view':
+                return !empty($config->plagiarism_turnitin_usegrademark)
+                    && !empty($settings['plagiarism_rubric'])
+                    && !empty($settings['turnitin_assignid']);
+            default:
+                return false;
+        }
+    }
+
+    /**
+     * Get the rubric options for the module settings form rubric select.
+     *
+     * Reading the user's rubrics can create the user on Turnitin and caches the rubrics locally,
+     * so this requires a sesskey and a POST request.
+     *
+     * @param int $courseid The course id.
+     * @param int $assignmentid The module instance id, or 0 for a new module.
+     * @param string $modulename The module name.
+     * @return array Rubric options keyed by rubric id, with shared rubrics grouped by group name.
+     *               Empty if the user cannot update the course.
+     * @throws moodle_exception If the sesskey is invalid or the request is not a POST.
+     */
+    public function get_rubric_select_options($courseid, $assignmentid, $modulename) {
+        global $USER;
+
+        require_sesskey();
+        if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+            throw new \moodle_exception('invalidrequest', 'error');
+        }
+
+        if (!has_capability('moodle/course:update', context_course::instance($courseid))) {
+            return [];
+        }
+
+        // Set Rubric options to instructor rubrics.
+        $instructor = new turnitin_user($USER->id, 'Instructor');
+        $instructor->set_user_values_from_tii();
+        $instructorrubrics = $instructor->get_instructor_rubrics();
+
+        $options = [0 => get_string('norubric', 'plagiarism_turnitin')] + $instructorrubrics;
+
+        // Get rubrics that are shared on the Turnitin account.
+        $turnitinclass = new turnitin_class($courseid);
+        $turnitinclass->read_class_from_tii();
+
+        foreach ($turnitinclass->sharedrubrics as $group => $grouprubrics) {
+            foreach ($grouprubrics as $rubricid => $rubricname) {
+                $options[$group][$rubricid] = $rubricname;
+            }
+        }
+
+        // Add in selected rubric if it belongs to another instructor.
+        if (!empty($assignmentid)) {
+            $cm = get_coursemodule_from_instance($modulename, $assignmentid, $courseid);
+            $plagiarismsettings = $cm ? $this->get_settings($cm->id) : [];
+
+            if (!empty($plagiarismsettings["plagiarism_rubric"])) {
+                if (isset($options[$plagiarismsettings["plagiarism_rubric"]])) {
+                    $rubricname = $options[$plagiarismsettings["plagiarism_rubric"]];
+                } else {
+                    $rubricname = get_string('otherrubric', 'plagiarism_turnitin');
+                }
+                $options[$plagiarismsettings["plagiarism_rubric"]] = $rubricname;
+            }
+        }
+
+        return $options;
+    }
+
+    /**
      * Update a grade from Turnitin for a course grader or the submission owner.
      *
      * Graders get a full refresh. Owners who are not graders only refresh submission metadata.

@@ -4,6 +4,6 @@
     {{/title}}
     {{$body}}
         <!-- Modal content -->
-        <iframe frameborder="0" src="{{wwwroot}}/plagiarism/turnitin/ajax.php?cmid={{cmid}}&action=peermarkreviews&view_context=box" id="peermark_reviews_launch" class="peermark_reviews iframe-ltilaunch"></iframe>
+        <iframe frameborder="0" src="{{wwwroot}}/plagiarism/turnitin/ajax.php?cmid={{cmid}}&action=peermarkreviews&view_context=box&sesskey={{sesskey}}" id="peermark_reviews_launch" class="peermark_reviews iframe-ltilaunch"></iframe>
     {{/body}}
 {{/ core/modal }}

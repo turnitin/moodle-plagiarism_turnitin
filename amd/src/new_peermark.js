@@ -39,7 +39,8 @@ define(['jquery',
                     template: modalType.TEMPLATE,
                     templateContext: {
                         cmid: cmid,
-                        wwwroot: M.cfg.wwwroot
+                        wwwroot: M.cfg.wwwroot,
+                        sesskey: M.cfg.sesskey
                     },
                     large: true
                 })

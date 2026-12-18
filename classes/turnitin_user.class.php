@@ -420,8 +420,8 @@ class turnitin_user {
                 self::log_unlinked($tuser, !$DB->record_exists('plagiarism_turnitin_users', ['id' => $tiiid]));
 
                 if ($relink) {
-                    // The user object will create user in Turnitin.
-                    new turnitin_user($muser->id, null, null, 'relink');
+                    // The user object will find or create the user in Turnitin.
+                    new turnitin_user($muser->id, self::get_relink_role($tuser), true, 'relink');
                     $mapping = $DB->get_record('plagiarism_turnitin_users', ['userid' => $muser->id], '*', IGNORE_MULTIPLE);
                     if ($mapping && !empty($mapping->turnitin_uid)) {
                         plagiarism_turnitin_activitylog(
@@ -442,6 +442,22 @@ class turnitin_user {
                 self::log_unlinked($tuser, true);
             }
         }
+    }
+
+    /**
+     * Get the role to relink a Turnitin user mapping with.
+     *
+     * The role decides whether the Turnitin account is looked up and created with pseudonymised details
+     * (Learner, when pseudonymisation is enabled) or real details (Instructor). Relinking must use the same
+     * role the mapping was created with, recorded in turnitin_utp, so that the user's existing Turnitin
+     * account is found again. Anything other than an Instructor mapping falls back to Learner, so a
+     * student's real details are never sent to Turnitin when pseudonymisation is enabled.
+     *
+     * @param stdClass $tuser The plagiarism_turnitin_users record as it was before unlinking.
+     * @return string 'Instructor' or 'Learner'.
+     */
+    public static function get_relink_role(stdClass $tuser): string {
+        return ((int)($tuser->turnitin_utp ?? 0) === 2) ? 'Instructor' : 'Learner';
     }
 
     /**

@@ -314,4 +314,49 @@ final class turnitin_user_class_test extends plagiarism_turnitin_test_lib {
             'other' => [],
         ]);
     }
+
+    /**
+     * Relinking uses the role the mapping was created with, so an Instructor's real-identity account is found
+     * again and Learners stay pseudonymised. Unknown or legacy values fall back to Learner.
+     *
+     * @covers \turnitin_user::get_relink_role
+     * @return void
+     */
+    public function test_get_relink_role(): void {
+        $this->assertSame('Instructor', \turnitin_user::get_relink_role((object)['turnitin_utp' => 2]));
+        $this->assertSame('Instructor', \turnitin_user::get_relink_role((object)['turnitin_utp' => '2']));
+        $this->assertSame('Learner', \turnitin_user::get_relink_role((object)['turnitin_utp' => 1]));
+        $this->assertSame('Learner', \turnitin_user::get_relink_role((object)['turnitin_utp' => 0]));
+        $this->assertSame('Learner', \turnitin_user::get_relink_role((object)['turnitin_utp' => null]));
+        $this->assertSame('Learner', \turnitin_user::get_relink_role((object)[]));
+    }
+
+    /**
+     * Unlinking keeps turnitin_utp, so the role is still known when the mapping is relinked.
+     *
+     * @covers \turnitin_user::process_unlink_relink_users
+     * @return void
+     */
+    public function test_unlink_preserves_role_for_relink(): void {
+        global $DB;
+        $this->resetAfterTest();
+
+        $student = $this->getDataGenerator()->create_user();
+        $teacher = $this->getDataGenerator()->create_user();
+        $studentmapping = $DB->insert_record('plagiarism_turnitin_users',
+            ['userid' => $student->id, 'turnitin_uid' => 1001, 'turnitin_utp' => 1]);
+        $teachermapping = $DB->insert_record('plagiarism_turnitin_users',
+            ['userid' => $teacher->id, 'turnitin_uid' => 1002, 'turnitin_utp' => 2]);
+
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+        $_POST['sesskey'] = sesskey();
+        \turnitin_user::process_unlink_relink_users([$studentmapping, $teachermapping], false);
+
+        $studentrow = $DB->get_record('plagiarism_turnitin_users', ['id' => $studentmapping]);
+        $teacherrow = $DB->get_record('plagiarism_turnitin_users', ['id' => $teachermapping]);
+        $this->assertEquals(0, $studentrow->turnitin_uid);
+        $this->assertEquals(0, $teacherrow->turnitin_uid);
+        $this->assertSame('Learner', \turnitin_user::get_relink_role($studentrow));
+        $this->assertSame('Instructor', \turnitin_user::get_relink_role($teacherrow));
+    }
 }

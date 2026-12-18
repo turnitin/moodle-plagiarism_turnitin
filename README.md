@@ -40,6 +40,25 @@ You can set default values and whether the plugin is enabled within Moodle modul
 
 To create/update assignments, process submissions and update grades your moodle environment will need to have cron job running regularly. For information on how to do this please consult https://docs.moodle.org/en/Cron.
 
+Audit logging
+=====================================
+
+Administrative actions are recorded as Moodle events: default settings changes, errored submission deletes, user unlink/relink, API credential and configuration changes, and single and bulk resubmits. The events are written to every enabled log store (by default the standard log, viewable in `"Site Administration" > "Reports" > "Logs"`) whether or not Diagnostic Mode is on. Each entry records the acting user (`userid`), the IP address, the time, the context and the fields listed below. Retention follows the log store settings, e.g. "Keep logs for" (`logstore_standard | loglifetime`) for the standard log.
+To view the API Logs and Activity Logs, please enable Diagnostic Mode in the plugin's settings page. The logs can be downloaded from the plugin's Logs tab.
+
+API credential and configuration changes made on the plugin's configuration page are written to `"Site Administration" > "Reports" > "Config changes"` with the old and new values. Each change also triggers Moodle's core `\core\event\config_log_created` event. The Turnitin secret key and pseudonymisation salt are always masked.
+
+| Event | Triggered when | Context | Object (`objectid`) | Related user | Other fields |
+|---|---|---|---|---|---|
+| `\plagiarism_turnitin\event\default_setting_updated` | An admin changes a plugin default setting | System | `plagiarism_turnitin_config` row | – | `name`, `oldvalue`, `value` |
+| `\plagiarism_turnitin\event\error_submission_deleted` | An admin deletes an errored submission | Module | `plagiarism_turnitin_files` row | Submission owner | `cm`, `oldstatuscode` |
+| `\plagiarism_turnitin\event\submission_requeued` | An errored submission is resubmitted, individually or in bulk | Module | `plagiarism_turnitin_files` row | Submission owner | `cm`, `bulk` |
+| `\plagiarism_turnitin\event\user_unlinked` | An admin unlinks a Moodle user from their Turnitin account | System | `plagiarism_turnitin_users` row | Unlinked user | `oldturnitinuid`, `mappingdeleted` |
+| `\plagiarism_turnitin\event\user_relinked` | An admin relinks a Moodle user to Turnitin | System | `plagiarism_turnitin_users` row | Relinked user | `turnitinuid` |
+| `\core\event\config_log_created` | An admin changes the plugin's API credentials or configuration | System | `config_log` row | – | `name`, `oldvalue`, `value`, `plugin` (secrets masked) |
+
+When Diagnostic Mode is enabled, the plugin also writes a troubleshooting activity log, which can be downloaded from the plugin's Logs tab. Each line has the format `<timestamp> (<ACTIVITY>) [User ID: <id>, IP: <address>] - <message>`. For cron and other CLI runs the IP is shown as `n/a (CLI)`. This log is not an audit trail: it is off by default and keeps only the 10 most recent daily files.
+
 On Behat tests
 =====================================
 

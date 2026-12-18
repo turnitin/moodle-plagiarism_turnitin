@@ -314,7 +314,10 @@ class turnitin_user {
             $newuser = $response->getUser();
             $tiiuserid = $newuser->getUserId();
 
-            plagiarism_turnitin_activitylog("Turnitin User created: ".$this->id." (".$tiiuserid.")", "REQUEST");
+            if ($this->workflowcontext != 'relink') {
+                plagiarism_turnitin_activitylog("Turnitin user created: Moodle user ID ".$this->id.
+                    ", Turnitin user ID ".$tiiuserid.".", "REQUEST");
+            }
 
             return $tiiuserid;
 
@@ -365,18 +368,25 @@ class turnitin_user {
      */
     public function unlink_user($tiidbid) {
         global $DB;
+        $mapping = $DB->get_record('plagiarism_turnitin_users', ['id' => $tiidbid], 'turnitin_uid');
         $tiiuser = new stdClass();
         $tiiuser->id = $tiidbid;
         $tiiuser->turnitin_uid = 0;
 
         // Check if the deleted flag has been set. if yes delete the TII record rather than updating it.
-        if ($DB->get_record("user", ['id' => $this->id, 'deleted' => 1], "deleted")) {
+        $isdeleteduser = (bool)$DB->get_record('user', ['id' => $this->id, 'deleted' => 1], 'deleted');
+        if ($isdeleteduser) {
             $DB->delete_records('plagiarism_turnitin_users', ['userid' => $this->id]);
         } else {
             $DB->update_record('plagiarism_turnitin_users', $tiiuser);
         }
 
-        plagiarism_turnitin_activitylog("User unlinked: ".$this->id." (".$tiidbid.") ", "REQUEST");
+        // A mapping already reset to 0 is not an unlink action (e.g. when relinking an already-unlinked user).
+        if ($mapping && (int)$mapping->turnitin_uid !== 0) {
+            $logstring = "Unlinked Turnitin user mapping: Moodle user ID ".$this->id.
+                ", mapping ID ".$tiidbid.", previous Turnitin user ID ".$mapping->turnitin_uid.".";
+            plagiarism_turnitin_activitylog($logstring, "REQUEST");
+        }
     }
 
 
@@ -407,15 +417,70 @@ class turnitin_user {
             if ($muser = $DB->get_record('user', ['id' => $tuser->userid])) {
                 $user = new turnitin_user($muser->id, null, null, null, false);
                 $user->unlink_user($tiiid);
+                $mappingdeleted = !$DB->record_exists('plagiarism_turnitin_users', ['id' => $tiiid]);
+                // Resetting an already-unlinked mapping is a no-op (e.g. relinking after an unlink), so is not audited.
+                if ($mappingdeleted || (int)$tuser->turnitin_uid !== 0) {
+                    self::log_unlinked($tuser, $mappingdeleted);
+                }
 
                 if ($relink) {
-                    // The user object will create user in Turnitin.
-                    new turnitin_user($muser->id);
+                    // The user object will find or create the user in Turnitin.
+                    new turnitin_user($muser->id, self::get_relink_role($tuser), true, 'relink');
+                    $mapping = $DB->get_record('plagiarism_turnitin_users', ['userid' => $muser->id], '*', IGNORE_MULTIPLE);
+                    if ($mapping && !empty($mapping->turnitin_uid)) {
+                        plagiarism_turnitin_activitylog(
+                            "Turnitin user relinked: Moodle user ID ".$muser->id.
+                            ", Turnitin user ID ".$mapping->turnitin_uid.".",
+                            "REQUEST"
+                        );
+                        \plagiarism_turnitin\event\user_relinked::create([
+                            'objectid' => $mapping->id,
+                            'context' => context_system::instance(),
+                            'relateduserid' => $muser->id,
+                            'other' => ['turnitinuid' => (int)$mapping->turnitin_uid],
+                        ])->trigger();
+                    }
                 }
             } else {
                 $DB->delete_records('plagiarism_turnitin_users', ['id' => $tiiid]);
+                self::log_unlinked($tuser, true);
             }
         }
+    }
+
+    /**
+     * Get the role to relink a Turnitin user mapping with.
+     *
+     * The role decides whether the Turnitin account is looked up and created with pseudonymised details
+     * (Learner, when pseudonymisation is enabled) or real details (Instructor). Relinking must use the same
+     * role the mapping was created with, recorded in turnitin_utp, so that the user's existing Turnitin
+     * account is found again. Anything other than an Instructor mapping falls back to Learner, so a
+     * student's real details are never sent to Turnitin when pseudonymisation is enabled.
+     *
+     * @param stdClass $tuser The plagiarism_turnitin_users record as it was before unlinking.
+     * @return string 'Instructor' or 'Learner'.
+     */
+    public static function get_relink_role(stdClass $tuser): string {
+        return ((int)($tuser->turnitin_utp ?? 0) === 2) ? 'Instructor' : 'Learner';
+    }
+
+    /**
+     * Trigger a user_unlinked event for a Turnitin user mapping.
+     *
+     * @param stdClass $tuser The plagiarism_turnitin_users record as it was before unlinking.
+     * @param bool $mappingdeleted Whether the mapping row was deleted rather than reset.
+     * @return void
+     */
+    private static function log_unlinked(stdClass $tuser, bool $mappingdeleted): void {
+        \plagiarism_turnitin\event\user_unlinked::create([
+            'objectid' => $tuser->id,
+            'context' => context_system::instance(),
+            'relateduserid' => $tuser->userid,
+            'other' => [
+                'oldturnitinuid' => (int)$tuser->turnitin_uid,
+                'mappingdeleted' => $mappingdeleted,
+            ],
+        ])->trigger();
     }
 
     /**

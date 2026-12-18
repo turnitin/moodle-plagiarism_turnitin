@@ -271,14 +271,14 @@ class turnitin_setupform extends moodleform {
             if (plugin_supports('mod', $mod, FEATURE_PLAGIARISM)) {
                 $property = "plagiarism_turnitin_mod_" . $mod;
                 ${ "plagiarism_turnitin_mod_" . "$mod" } = (!empty($data->$property)) ? $data->$property : 0;
-                set_config('plagiarism_turnitin_mod_'.$mod, ${ "plagiarism_turnitin_mod_" . "$mod" }, 'plagiarism_turnitin');
+                plagiarism_plugin_turnitin::set_config_logged($property, ${ "plagiarism_turnitin_mod_" . "$mod" });
                 if (${ "plagiarism_turnitin_mod_" . "$mod" }) {
                     $pluginenabled = 1;
                 }
             }
         }
 
-        set_config('enabled', $pluginenabled, 'plagiarism_turnitin');
+        plagiarism_plugin_turnitin::set_config_logged('enabled', $pluginenabled);
         // phpcs:disable moodle.Commenting.TodoComment
         // TODO: Remove turnitin_use completely when support for 3.8 is dropped.
         if ($CFG->branch < 39) {

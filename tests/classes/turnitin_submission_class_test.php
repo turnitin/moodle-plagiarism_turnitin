@@ -47,6 +47,9 @@ final class turnitin_submission_class_test extends \advanced_testcase {
     /** @var \stdClass */
     private $cm;
 
+    /** @var string */
+    private const REQUEUE_EVENT = \plagiarism_turnitin\event\submission_requeued::class;
+
     /** @var \stdClass */
     private $assignsubmission;
 
@@ -101,6 +104,18 @@ final class turnitin_submission_class_test extends \advanced_testcase {
             'itemid' => $this->assignsubmission->id,
             'submitter' => $this->setup['student']->id,
         ]);
+    }
+
+    /**
+     * Return the events that are (or, when $match is false, are not) instances of the given class.
+     *
+     * @param array $events
+     * @param string $class
+     * @param bool $match
+     * @return array
+     */
+    private function filter_events(array $events, string $class, bool $match = true): array {
+        return array_values(array_filter($events, fn($event) => ($event instanceof $class) === $match));
     }
 
     public function test_only_errored_submissions_can_be_requeued(): void {
@@ -228,7 +243,8 @@ final class turnitin_submission_class_test extends \advanced_testcase {
 
         $sink = $this->redirectEvents();
         $result = \turnitin_submission::recreate_submission_events($ids);
-        $this->assertCount(100, $sink->get_events());
+        $this->assertCount(100, $this->filter_events($sink->get_events(), self::REQUEUE_EVENT, false));
+        $this->assertCount(100, $this->filter_events($sink->get_events(), self::REQUEUE_EVENT));
         $sink->close();
 
         $this->assertSame(['success' => true, 'errors' => [], 'requeued' => $limit, 'remaining' => 5], $result);
@@ -243,7 +259,8 @@ final class turnitin_submission_class_test extends \advanced_testcase {
         // Resubmitting again picks up the rest.
         $sink = $this->redirectEvents();
         $result = \turnitin_submission::recreate_submission_events($remainingids);
-        $this->assertCount(5, $sink->get_events());
+        $this->assertCount(5, $this->filter_events($sink->get_events(), self::REQUEUE_EVENT, false));
+        $this->assertCount(5, $this->filter_events($sink->get_events(), self::REQUEUE_EVENT));
         $sink->close();
         $this->assertSame(['success' => true, 'errors' => [], 'requeued' => 5, 'remaining' => 0], $result);
         foreach ($remainingids as $id) {
@@ -277,7 +294,8 @@ final class turnitin_submission_class_test extends \advanced_testcase {
 
         $sink = $this->redirectEvents();
         $result = \turnitin_submission::recreate_submission_events([$remainingid]);
-        $this->assertCount(1, $sink->get_events());
+        $this->assertCount(1, $this->filter_events($sink->get_events(), self::REQUEUE_EVENT, false));
+        $this->assertCount(1, $this->filter_events($sink->get_events(), self::REQUEUE_EVENT));
         $sink->close();
         $this->assertSame(['success' => true, 'errors' => [], 'requeued' => 1, 'remaining' => 0], $result);
         $this->assertEquals('queued', $DB->get_field('plagiarism_turnitin_files', 'statuscode', ['id' => $remainingid]));
@@ -347,5 +365,98 @@ final class turnitin_submission_class_test extends \advanced_testcase {
         $this->assertEquals('queued', $DB->get_field('plagiarism_turnitin_files', 'statuscode', ['id' => $erroredid2]));
         $this->assertEquals('success', $DB->get_field('plagiarism_turnitin_files', 'statuscode', ['id' => $successid]));
         $this->assertEquals('deleted', $DB->get_field('plagiarism_turnitin_files', 'statuscode', ['id' => $deletedid]));
+    }
+
+    public function test_delete_error_submission_triggers_event(): void {
+        $this->setAdminUser();
+        $id = $this->create_text_submission('error');
+        $_POST['sesskey'] = sesskey();
+
+        $sink = $this->redirectEvents();
+        $this->assertTrue(\turnitin_submission::delete_error_submission($id));
+        $events = $sink->get_events();
+        $sink->close();
+
+        $this->assertCount(1, $events);
+        $event = $events[0];
+        $this->assertInstanceOf(\plagiarism_turnitin\event\error_submission_deleted::class, $event);
+        $this->assertEquals($id, $event->objectid);
+        $this->assertEquals(get_admin()->id, $event->userid);
+        $this->assertEquals($this->setup['student']->id, $event->relateduserid);
+        $this->assertEquals(\context_module::instance($this->cm->id), $event->get_context());
+        $this->assertEquals($this->cm->id, $event->other['cm']);
+        $this->assertEquals('error', $event->other['oldstatuscode']);
+        $this->assertEquals('d', $event->crud);
+    }
+
+    public function test_delete_error_submission_without_change_triggers_no_event(): void {
+        $this->setAdminUser();
+        $_POST['sesskey'] = sesskey();
+        $id = $this->create_text_submission('success');
+
+        $sink = $this->redirectEvents();
+        $this->assertFalse(\turnitin_submission::delete_error_submission($id));
+        $this->assertFalse(\turnitin_submission::delete_error_submission(999999));
+        $this->assertCount(0, $sink->get_events());
+        $sink->close();
+    }
+
+    public function test_bulk_resubmit_triggers_requeued_event_per_success(): void {
+        $this->setAdminUser();
+        $erroredid = $this->create_text_submission('error', 9001);
+        $erroredid2 = $this->create_text_submission('error', 9002);
+        $successid = $this->create_text_submission('success', 9003);
+
+        $sink = $this->redirectEvents();
+        \turnitin_submission::recreate_submission_events([$erroredid, $successid, $erroredid2]);
+        $events = $this->filter_events($sink->get_events(), self::REQUEUE_EVENT);
+        $sink->close();
+
+        $this->assertCount(2, $events);
+        $this->assertEquals([$erroredid, $erroredid2], array_map(fn($e) => $e->objectid, $events));
+        foreach ($events as $event) {
+            $this->assertTrue($event->other['bulk']);
+            $this->assertEquals($this->cm->id, $event->other['cm']);
+            $this->assertEquals($this->setup['student']->id, $event->relateduserid);
+            $this->assertEquals(\context_module::instance($this->cm->id), $event->get_context());
+        }
+    }
+
+    public function test_log_requeued_single(): void {
+        $this->setUser($this->setup['teacher']);
+        $id = $this->create_text_submission('error');
+        $submission = new \turnitin_submission($id);
+
+        $sink = $this->redirectEvents();
+        $submission->log_requeued(false);
+        $events = $sink->get_events();
+        $sink->close();
+
+        $this->assertCount(1, $events);
+        $event = $events[0];
+        $this->assertInstanceOf(self::REQUEUE_EVENT, $event);
+        $this->assertFalse($event->other['bulk']);
+        $this->assertEquals(\core\event\base::LEVEL_TEACHING, $event->edulevel);
+        $this->assertEquals($this->setup['teacher']->id, $event->userid);
+        $this->assertEquals($this->setup['course']->id, $event->courseid);
+    }
+
+    public function test_requeued_event_validates_required_data(): void {
+        $this->expectException(\coding_exception::class);
+        \plagiarism_turnitin\event\submission_requeued::create([
+            'objectid' => 1,
+            'context' => \context_module::instance($this->cm->id),
+            'relateduserid' => $this->setup['student']->id,
+            'other' => ['cm' => $this->cm->id],
+        ]);
+    }
+
+    public function test_error_submission_deleted_event_validates_required_data(): void {
+        $this->expectException(\coding_exception::class);
+        \plagiarism_turnitin\event\error_submission_deleted::create([
+            'objectid' => 1,
+            'context' => \context_system::instance(),
+            'other' => ['cm' => $this->cm->id, 'oldstatuscode' => 'error'],
+        ]);
     }
 }

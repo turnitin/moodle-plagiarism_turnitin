@@ -230,4 +230,159 @@ final class turnitin_user_class_test extends plagiarism_turnitin_test_lib {
         $this->assertEquals(2, $DB->get_field('plagiarism_turnitin_users', 'turnitin_uid', ['id' => $testuser["joins"][1]]));
         $this->assertFalse($DB->record_exists('plagiarism_turnitin_users', ['id' => $orphanid]));
     }
+
+    /**
+     * Unlinking triggers one user_unlinked event per mapping, recording whether the mapping was deleted.
+     *
+     * @covers \turnitin_user::process_unlink_relink_users
+     * @return void
+     */
+    public function test_process_unlink_relink_users_triggers_events(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $testuser = $this->make_test_users(2, ["Learner", "Learner"]);
+        $linkedid = $testuser["joins"][0];
+        $linked = $DB->get_record('plagiarism_turnitin_users', ['id' => $linkedid]);
+
+        $softdeletedid = $testuser["joins"][1];
+        $softdeleted = $DB->get_record('plagiarism_turnitin_users', ['id' => $softdeletedid]);
+        $DB->set_field('user', 'deleted', 1, ['id' => $softdeleted->userid]);
+
+        $orphanid = $DB->insert_record('plagiarism_turnitin_users', (object)[
+            'userid' => 999999,
+            'turnitin_uid' => 3,
+            'user_agreement_accepted' => 1,
+        ]);
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+        $_POST['sesskey'] = sesskey();
+
+        $sink = $this->redirectEvents();
+        \turnitin_user::process_unlink_relink_users([$linkedid, $softdeletedid, $orphanid, 888888], false);
+        $events = $sink->get_events();
+        $sink->close();
+
+        $this->assertCount(3, $events);
+        $expected = [
+            [$linkedid, $linked->userid, 1, false],
+            [$softdeletedid, $softdeleted->userid, 2, true],
+            [$orphanid, 999999, 3, true],
+        ];
+        foreach ($expected as $i => [$objectid, $relateduserid, $olduid, $deleted]) {
+            $event = $events[$i];
+            $this->assertInstanceOf(\plagiarism_turnitin\event\user_unlinked::class, $event);
+            $this->assertEquals($objectid, $event->objectid);
+            $this->assertEquals($relateduserid, $event->relateduserid);
+            $this->assertEquals(get_admin()->id, $event->userid);
+            $this->assertEquals(\context_system::instance(), $event->get_context());
+            $this->assertEquals($olduid, $event->other['oldturnitinuid']);
+            $this->assertSame($deleted, $event->other['mappingdeleted']);
+        }
+        $this->assertFalse($DB->record_exists('plagiarism_turnitin_users', ['id' => $softdeletedid]));
+    }
+
+    /**
+     * Unlinking a mapping that is already unlinked is a no-op and does not trigger a user_unlinked event.
+     *
+     * @covers \turnitin_user::process_unlink_relink_users
+     * @return void
+     */
+    public function test_process_unlink_relink_users_skips_event_for_already_unlinked(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $testuser = $this->make_test_users(1, ["Learner"]);
+        $mappingid = $testuser["joins"][0];
+        $DB->set_field('plagiarism_turnitin_users', 'turnitin_uid', 0, ['id' => $mappingid]);
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+        $_POST['sesskey'] = sesskey();
+
+        $sink = $this->redirectEvents();
+        \turnitin_user::process_unlink_relink_users([$mappingid], false);
+        $events = $sink->get_events();
+        $sink->close();
+
+        $this->assertCount(0, $events);
+        $this->assertTrue($DB->record_exists('plagiarism_turnitin_users', ['id' => $mappingid]));
+    }
+
+    /**
+     * The user_unlinked event requires the affected user.
+     *
+     * @covers \plagiarism_turnitin\event\user_unlinked
+     * @return void
+     */
+    public function test_user_unlinked_event_validates_required_data(): void {
+        $this->resetAfterTest();
+        $this->expectException(\coding_exception::class);
+        \plagiarism_turnitin\event\user_unlinked::create([
+            'objectid' => 1,
+            'context' => \context_system::instance(),
+            'other' => ['oldturnitinuid' => 1, 'mappingdeleted' => false],
+        ]);
+    }
+
+    /**
+     * The user_relinked event requires the new Turnitin uid.
+     *
+     * @covers \plagiarism_turnitin\event\user_relinked
+     * @return void
+     */
+    public function test_user_relinked_event_validates_required_data(): void {
+        $this->resetAfterTest();
+        $this->expectException(\coding_exception::class);
+        \plagiarism_turnitin\event\user_relinked::create([
+            'objectid' => 1,
+            'context' => \context_system::instance(),
+            'relateduserid' => 2,
+            'other' => [],
+        ]);
+    }
+
+    /**
+     * Relinking uses the role the mapping was created with, so an Instructor's real-identity account is found
+     * again and Learners stay pseudonymised. Unknown or legacy values fall back to Learner.
+     *
+     * @covers \turnitin_user::get_relink_role
+     * @return void
+     */
+    public function test_get_relink_role(): void {
+        $this->assertSame('Instructor', \turnitin_user::get_relink_role((object)['turnitin_utp' => 2]));
+        $this->assertSame('Instructor', \turnitin_user::get_relink_role((object)['turnitin_utp' => '2']));
+        $this->assertSame('Learner', \turnitin_user::get_relink_role((object)['turnitin_utp' => 1]));
+        $this->assertSame('Learner', \turnitin_user::get_relink_role((object)['turnitin_utp' => 0]));
+        $this->assertSame('Learner', \turnitin_user::get_relink_role((object)['turnitin_utp' => null]));
+        $this->assertSame('Learner', \turnitin_user::get_relink_role((object)[]));
+    }
+
+    /**
+     * Unlinking keeps turnitin_utp, so the role is still known when the mapping is relinked.
+     *
+     * @covers \turnitin_user::process_unlink_relink_users
+     * @return void
+     */
+    public function test_unlink_preserves_role_for_relink(): void {
+        global $DB;
+        $this->resetAfterTest();
+
+        $student = $this->getDataGenerator()->create_user();
+        $teacher = $this->getDataGenerator()->create_user();
+        $studentmapping = $DB->insert_record('plagiarism_turnitin_users',
+            ['userid' => $student->id, 'turnitin_uid' => 1001, 'turnitin_utp' => 1]);
+        $teachermapping = $DB->insert_record('plagiarism_turnitin_users',
+            ['userid' => $teacher->id, 'turnitin_uid' => 1002, 'turnitin_utp' => 2]);
+
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+        $_POST['sesskey'] = sesskey();
+        \turnitin_user::process_unlink_relink_users([$studentmapping, $teachermapping], false);
+
+        $studentrow = $DB->get_record('plagiarism_turnitin_users', ['id' => $studentmapping]);
+        $teacherrow = $DB->get_record('plagiarism_turnitin_users', ['id' => $teachermapping]);
+        $this->assertEquals(0, $studentrow->turnitin_uid);
+        $this->assertEquals(0, $teacherrow->turnitin_uid);
+        $this->assertSame('Learner', \turnitin_user::get_relink_role($studentrow));
+        $this->assertSame('Instructor', \turnitin_user::get_relink_role($teacherrow));
+    }
 }

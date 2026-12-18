@@ -44,6 +44,7 @@ Audit logging
 =====================================
 
 Administrative actions are recorded as Moodle events: default settings changes, errored submission deletes, user unlink/relink, API credential and configuration changes, and single and bulk resubmits. The events are written to every enabled log store (by default the standard log, viewable in `"Site Administration" > "Reports" > "Logs"`) whether or not Diagnostic Mode is on. Each entry records the acting user (`userid`), the IP address, the time, the context and the fields listed below. Retention follows the log store settings, e.g. "Keep logs for" (`logstore_standard | loglifetime`) for the standard log.
+To view the API Logs and Activity Logs, please enable Diagnostic Mode in the plugin's settings page. The logs can be downloaded from the plugin's Logs tab.
 
 API credential and configuration changes made on the plugin's configuration page are written to `"Site Administration" > "Reports" > "Config changes"` with the old and new values. Each change also triggers Moodle's core `\core\event\config_log_created` event. The Turnitin secret key and pseudonymisation salt are always masked.
 

@@ -283,6 +283,32 @@ final class turnitin_user_class_test extends plagiarism_turnitin_test_lib {
     }
 
     /**
+     * Unlinking a mapping that is already unlinked is a no-op and does not trigger a user_unlinked event.
+     *
+     * @covers \turnitin_user::process_unlink_relink_users
+     * @return void
+     */
+    public function test_process_unlink_relink_users_skips_event_for_already_unlinked(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $testuser = $this->make_test_users(1, ["Learner"]);
+        $mappingid = $testuser["joins"][0];
+        $DB->set_field('plagiarism_turnitin_users', 'turnitin_uid', 0, ['id' => $mappingid]);
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+        $_POST['sesskey'] = sesskey();
+
+        $sink = $this->redirectEvents();
+        \turnitin_user::process_unlink_relink_users([$mappingid], false);
+        $events = $sink->get_events();
+        $sink->close();
+
+        $this->assertCount(0, $events);
+        $this->assertTrue($DB->record_exists('plagiarism_turnitin_users', ['id' => $mappingid]));
+    }
+
+    /**
      * The user_unlinked event requires the affected user.
      *
      * @covers \plagiarism_turnitin\event\user_unlinked

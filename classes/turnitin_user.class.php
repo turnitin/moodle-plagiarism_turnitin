@@ -417,7 +417,11 @@ class turnitin_user {
             if ($muser = $DB->get_record('user', ['id' => $tuser->userid])) {
                 $user = new turnitin_user($muser->id, null, null, null, false);
                 $user->unlink_user($tiiid);
-                self::log_unlinked($tuser, !$DB->record_exists('plagiarism_turnitin_users', ['id' => $tiiid]));
+                $mappingdeleted = !$DB->record_exists('plagiarism_turnitin_users', ['id' => $tiiid]);
+                // Resetting an already-unlinked mapping is a no-op (e.g. relinking after an unlink), so is not audited.
+                if ($mappingdeleted || (int)$tuser->turnitin_uid !== 0) {
+                    self::log_unlinked($tuser, $mappingdeleted);
+                }
 
                 if ($relink) {
                     // The user object will find or create the user in Turnitin.

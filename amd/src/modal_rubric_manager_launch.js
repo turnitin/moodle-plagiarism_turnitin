@@ -78,7 +78,8 @@ define(
                 dataType: 'json',
                 data: {
                     action: "refresh_rubric_select", assignment: $('input[name="instance"]').val(),
-                    modulename: $('input[name="modulename"]').val(), course: $('input[name="course"]').val()
+                    modulename: $('input[name="modulename"]').val(), course: $('input[name="course"]').val(),
+                    sesskey: M.cfg.sesskey
                 },
                 success: function (data) {
                     $($('#id_plagiarism_rubric')).empty();
